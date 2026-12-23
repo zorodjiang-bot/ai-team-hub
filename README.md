@@ -1,82 +1,118 @@
-# AI Team Hub · Team OS v2
+# AI Team Hub · Team OS
 
-> 跨项目、跨 Coding Agent（T3 Code / Claude Code / Codex / OpenCode / Cursor / Antigravity）的**持久化多角色 AI 研发团队操作系统**：集 **标准 MCP Server、跨岗位 DAG 任务图、防压缩失忆钩子、Git Worktree 实时雷达与零依赖 Web 研发驾驶舱** 于一体。
+> **English** | [简体中文](README.zh-CN.md)
 
----
-
-## 为什么做它？
-
-中大型工程用多 AI 协作时，社区最痛的 4 个根因：
-1. **上下文腐烂与压缩失忆**：长会话反复自动压缩后，AI 忘掉前置决策与红线，甚至把早否决的方案重新写回来。
-2. **多 Agent 并发互踩 & 盲飞**：多个 git worktree 并行开发，不知道谁改脏了文件、谁落后 `main` 几个提交。
-3. **跨岗位依赖全靠人肉传话**：上游数据没补齐，下游策略干等或误跑；完工后还要人工挨个窗口通知。
-4. **绑定单一工具难推广**：团队里有人用 Claude Code、有人用 Codex、有人用 OpenCode 或 T3 Code，规则和协作流无法复用。
-
-**AI Team Hub v2** 用零第三方依赖的 Python 3.10+ 架构一次性打通：
-- **标准 `stdio` MCP Server (`mcp_server.py`)**：6 个低 Token 粗粒度工具（`team_status`、`team_route`、`team_heartbeat`、`team_tasks`、`team_inbox`、`team_handoff`）+ 只读 MCP Resources，防止工具定义撑爆上下文。
-- **跨岗位 DAG 任务依赖图 (`tasks.py`)**：借鉴 Beads 思想，支持 `blocked_by` 依赖与 DFS 防环检测；上游标记完工时，下游自动解锁并向责任岗位信箱推送通知。
-- **防压缩失忆生命周期钩子 (`hooks.py`)**：内置 `PreCompact`（压缩前累加压缩计数 + 落盘脱敏结构化检查点）与 `SessionStart`（压缩/恢复后注入 ≤28 行 `<team-os-recovery>` 精炼状态），直连 Claude Code / Codex Hooks。
-- **科学四维上下文健康度 (`core.py`)**：`自动压缩次数 > 实测日志 KB > 交互密度 itemCount（200K/1M 分档）> 里程碑边界 & 轮数兜底`。
-- **只读 Git Worktree 雷达 (`worktree_radar.py`) + Web 研发驾驶舱**：并发扫描所有 worktree 的分支、HEAD、脏文件数与 `↑ahead / ↓behind main`，支持无本机路径泄漏的**团队模板 JSON 导出/导入**。
+**A zero-dependency, engine-agnostic Operating System for persistent multi-role AI coding teams** — built for **Claude Code, OpenAI Codex, OpenCode, Cursor, Antigravity, and T3 Code**.
 
 ---
 
-## 5 分钟快速上手（发给同事可直接用）
+## Why AI Team Hub?
 
-### 环境要求
-- Python `3.10+`（**零第三方依赖**，纯标准库运行）
-- Git（推荐，用于自动识别多 worktree 与实时雷达）
+Running multiple AI coding agents on real repositories usually breaks in four predictable ways:
 
-### 第 1 步：一键安装 Skill 与触发规则（无损，不覆盖同事原有规则）
+1. **Context Rot & Compaction Amnesia**: Long sessions silently compact and forget architectural decisions, guardrails, and rejected experiments.
+2. **Parallel Worktree Blindness**: 4+ agents editing separate `git worktree` checkouts without visibility into dirty files or how far branches drifted behind `main`.
+3. **Human-as-a-Router Tax**: Manually copy-pasting handoffs, reminding downstream agents when upstream blockers finish, and spawning fresh generations (`G1 → G2 → G3`).
+4. **Tool Lock-In & Swarm Token Burn**: Single-vendor team tools don't work when teammates mix Claude Code, Codex, OpenCode, and T3 Code; unconstrained swarms burn tokens in infinite agent-to-agent loops.
+
+**AI Team Hub** solves all four with **Python 3.10+ standard library only (zero third-party dependencies)**:
+
+- **Standard `stdio` MCP Server (`team-hub-mcp`)**: 7 lean, low-token tools (`team_status`, `team_route`, `team_heartbeat`, `team_tasks`, `team_inbox`, `team_handoff`, `team_sync`) + read-only MCP Resources — preventing tool-schema context bloat.
+- **Scientific 4-Dimension Context Health & Generation Handoff**: Tracks `Compaction Count (hard signal) > Measured Transcript Size > Interaction Density (auto-tiered 200K / 1M) > Milestone Boundary & Run Fallback`. Superseded generations archive cleanly without deletion.
+- **Beads-Inspired Cross-Role Task DAG**: Collision-resistant hash IDs (`T-a3f8`), DFS cycle detection, and automatic downstream unblocking + role inbox delivery when upstream work completes.
+- **Compaction Recovery Lifecycle Hooks**: Drop-in `PreCompact` & `SessionStart` hooks for Claude Code & Codex CLI — automatically saves sanitized checkpoints and re-injects a compact `<=25`-line `<team-os-recovery>` block (silent no-op outside Team OS repos).
+- **Multi-Developer Sync Without Polluting `main`**: CRDT-lite LWW merge of shared DAG tasks, **Interface Contracts**, and teammate presence over either **pure Git orphan ref (`refs/ai-team/sync`, zero working-tree changes)** or **1-click LAN Peer HTTP sync**.
+- **Read-Only Git Worktree Radar & Minimalist Web Cockpit**: Live branch/HEAD/dirty/`↑ahead ↓behind main` telemetry, visual DAG board, portable JSON template export/import, and 1-command interactive demo sandbox.
+
+---
+
+## 60-Second Quick Start
+
+### Option A · Install via `pip` / `pipx` / `uvx`
 
 ```bash
-python install.py
+# Editable or standard install (zero external dependencies)
+pip install -e .
+# Or via pipx:
+pipx install .
+# Or run directly without installing:
+python cli.py --help
 ```
 
-- 自动识别本机已装的 Codex / OpenCode / Claude Code / Antigravity / T3 Code；
-- 用独立标记块（`<!-- team-os-trigger:start -->`）无损追加入口，绝不破坏同事原有个人配置；
-- 查看 MCP Server 与 Hooks 各端现成配置片段：
-  ```bash
-  python cli.py configs
-  ```
-
-### 第 2 步：接入你的第一个项目
+### Option B · One-Command Setup for All Local Coding Agents
 
 ```bash
-python cli.py init --project /path/to/your-repo --template fullstack-app
+# Non-destructively installs `team-os` skill + rule triggers + Claude/Codex hooks + Codex/OpenCode MCP
+team-hub-install --all
+# (or from source: python install.py --all)
 ```
-内置模板：`fullstack-app`、`quant-research`、`indie-game`、`blank`。
 
-### 第 3 步：按需打开 Web 研发驾驶舱（不需要常驻或开机自启）
-- Windows：双击 `start-team-hub.cmd`（手机局域网访问：`start-team-hub.cmd --lan`）
-- macOS / Linux：`./start-team-hub.sh`（局域网加 `--lan`）
-- 浏览器访问：`http://127.0.0.1:8765`
+> Safe by design: uses marker-bounded blocks and JSON deep-merges. Never overwrites your existing `AGENTS.md`, `CLAUDE.md`, `config.toml`, or `settings.json`. Preview anytime with `--dry-run`.
+
+### Try the Interactive Demo Sandbox in 5 Seconds
+
+```bash
+ai-team-hub demo --serve
+# Opens Web Cockpit at http://127.0.0.1:8765 with a pre-built Git repo, 2 worktrees, live DAG, and agreed contract
+```
 
 ---
 
-## 常用命令速查
+## Architecture Overview
+
+```text
+your-project/
+└── .ai-team/                         # Tracked in Git (portable, zero personal paths)
+    ├── team.json                     # Permanent & ephemeral roles, routing, tiers, L1/L2/L3 guardrails
+    └── roles/<role_id>.md            # <=200-line distilled handoff memory per role
+
+~/.ai-team-hub/                       # Local machine runtime (shared across all git worktrees; never dirties Git)
+├── hub.json                          # Project registry
+└── runtime/<project_key>/
+    ├── state.json                    # Active thread, generation, items/runs/compactions
+    ├── tasks.json                    # Cross-role DAG tasks (hash IDs + rev)
+    ├── contracts.json                # Shared API / data interface contracts
+    ├── peers.json                    # Synced colleague presence
+    ├── inbox/<role_id>.json|.md      # Structured cross-agent inbox
+    ├── checkpoints/<role_id>.json    # PreCompact sanitized recovery checkpoints
+    └── events.jsonl                  # Audit timeline
+
+refs/ai-team/sync                     # Optional pure Git orphan ref for multi-developer CRDT sync (zero main commits)
+```
+
+---
+
+## Essential Commands
 
 ```bash
-# 1. 启动标准 MCP stdio Server（供 Claude Code / Codex / OpenCode / Cursor 挂载）
-python mcp_server.py
+# Initialize a real project (templates: fullstack-app | quant-research | indie-game | blank)
+ai-team-hub init --project /path/to/repo --template fullstack-app
 
-# 2. 跨岗位 DAG 任务依赖图（上游完工自动解锁下游）
-python cli.py task create --project . --owner data-lead --title "补齐 5 分钟行情" --priority P0
-python cli.py task create --project . --owner strategy-lead --title "启动多周期验证" --blocked-by T-001
-python cli.py task list --project . --ready
-python cli.py task complete --project . --id T-001 --evidence "commit abc1234"
+# Launch Web Cockpit on demand (no background daemon or auto-start required; add --host 0.0.0.0 for LAN/mobile)
+ai-team-hub serve
 
-# 3. Git Worktree 实时雷达 & 模板导入导出
-python cli.py worktrees --project .
-python cli.py template export --project . --out team-blueprint.json
-python cli.py template import --project . --file team-blueprint.json --mode merge
+# Cross-role DAG tasks & Interface Contracts
+ai-team-hub task create --project . --owner backend-dev --title "Ship Billing v2 API" --priority P0
+ai-team-hub task create --project . --owner frontend-dev --title "Wire Checkout UI" --blocked-by T-xxxx
+ai-team-hub task complete --project . --id T-xxxx --evidence "commit abc1234"
+ai-team-hub contract set --project . --name "Billing API" --owner backend-dev --version v2 --consumers frontend-dev,qa-verifier
 
-# 4. 生命周期压缩钩子自测
-python cli.py hook pre-compact --project . --role backend-dev
-python cli.py hook session-start --project . --role backend-dev --source compact
+# Multi-developer sync (zero main pollution)
+ai-team-hub sync snapshot --project .
+ai-team-hub sync pull --project . --remote origin
+ai-team-hub sync push --project . --remote origin
+ai-team-hub sync peer --project . --url http://192.168.1.25:8765
 
-# 5. 运行全套自动化测试
+# Live Git Worktree Radar & MCP/Hooks config snippets
+ai-team-hub worktrees --project .
+ai-team-hub configs
+
+# Run full E2E test suite (MCP stdio subprocess, DAG, Hooks, Worktree Radar, CRDT Sync, HTTP API)
 python -m unittest discover -s tests -v
 ```
 
-详细的前沿社区调研与架构设计取舍见 [docs/RESEARCH-AND-ARCHITECTURE.md](docs/RESEARCH-AND-ARCHITECTURE.md)。
+See [docs/RESEARCH-AND-ARCHITECTURE.md](docs/RESEARCH-AND-ARCHITECTURE.md) for cross-community research benchmarks and architectural trade-offs.
+
+## License
+
+MIT © AI Team Hub Contributors

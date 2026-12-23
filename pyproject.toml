@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-team-hub"
+version = "2.1.0"
+description = "Cross-project, cross-Coding-Agent persistent multi-role AI team OS with MCP server, DAG task engine, compaction hooks, Git Worktree radar, and zero-dependency Web Cockpit."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+  { name = "AI Team Hub Contributors" }
+]
+keywords = [
+  "ai-agents",
+  "coding-agent",
+  "mcp",
+  "claude-code",
+  "codex",
+  "opencode",
+  "git-worktree",
+  "multi-agent",
+  "context-compaction",
+  "agent-skills",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development :: Build Tools",
+]
+dependencies = []
+
+[project.scripts]
+ai-team-hub = "ai_team_hub.cli:main"
+team-hub-mcp = "ai_team_hub.mcp_server:serve_stdio"
+team-hub-install = "ai_team_hub.install:main"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["ai_team_hub*"]
+
+[tool.setuptools.package-data]
+ai_team_hub = [
+  "ui/*",
+  "skills/team-os/*.md",
+]

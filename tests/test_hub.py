@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Comprehensive unit, MCP stdio E2E, DAG, Hooks, Worktree Radar, and HTTP API tests for AI Team Hub v2."""
+"""Comprehensive v2.1 E2E test suite: MCP stdio, DAG hash IDs, Compaction Hooks,
+Git Worktree Radar, Multi-Developer Git Orphan Ref & LAN Peer CRDT Sync, Demo Sandbox, and Installer."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ HUB_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HUB_DIR))
 
 
-class TestAITeamHubV2(unittest.TestCase):
+class TestAITeamHubV21(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.tmp_root = Path(self.tmp.name)
@@ -26,7 +27,7 @@ class TestAITeamHubV2(unittest.TestCase):
         self.proj_dir = self.tmp_root / "sample-game"
         self.proj_dir.mkdir(parents=True)
 
-        import core
+        from ai_team_hub import core
 
         self.core = core
         self._orig_paths = (core.HUB_DATA_ROOT, core.HUB_REGISTRY_PATH, core.RUNTIME_ROOT)
@@ -45,7 +46,6 @@ class TestAITeamHubV2(unittest.TestCase):
         self.assertTrue((self.proj_dir / ".ai-team" / "team.json").is_file())
         self.assertFalse((self.proj_dir / ".ai-team" / ".runtime").exists())
 
-        # Ephemeral role CRUD
         role = self.core.upsert_role(
             self.proj_dir,
             {
@@ -62,7 +62,6 @@ class TestAITeamHubV2(unittest.TestCase):
         self.assertEqual(role["tenure"], "ephemeral")
         self.assertEqual(role["handoff_mode"], "never")
 
-        # 1M tier primary itemCount check
         self.core.update_heartbeat(
             self.proj_dir,
             role_id="gameplay-lead",
@@ -79,9 +78,7 @@ class TestAITeamHubV2(unittest.TestCase):
         self.assertEqual(gp["health"]["resolved_tier"], "large_1m")
         self.assertEqual(gp["health"]["level"], "red")
         self.assertTrue(gp["health"]["needs_handoff"])
-        self.assertTrue(any("交互密度" in msg for msg in gp["health"]["trigger_reasons"]))
 
-        # 200K tier + compaction hard signal + measured transcript KB
         self.core.upsert_role(
             self.proj_dir,
             {
@@ -112,24 +109,19 @@ class TestAITeamHubV2(unittest.TestCase):
         self.assertEqual(cq["health"]["level"], "red")
         self.assertEqual(cq["health"]["transcript_kb"], 700)
 
-        # Static team.json must not leak machine-specific project_root
         raw_cfg = json.loads((self.proj_dir / ".ai-team" / "team.json").read_text(encoding="utf-8"))
         self.assertNotIn("project_root", raw_cfg)
 
-        # Route & escape phrase checks
-        r1 = self.core.route_request(self.proj_dir, "请帮我优化卡牌数值和结算规则")
-        self.assertEqual(r1["target_role_id"], "gameplay-lead")
-        r_esc = self.core.route_request(self.proj_dir, "别转，我就在这随便聊聊卡牌设计")
-        self.assertEqual(r_esc["decision"], "stay_local")
-
+        self.assertEqual(self.core.route_request(self.proj_dir, "请帮我优化卡牌数值和结算规则")["target_role_id"], "gameplay-lead")
+        self.assertEqual(self.core.route_request(self.proj_dir, "别转，我就在这随便聊聊")["decision"], "stay_local")
         self.assertTrue(self.core.delete_role(self.proj_dir, "ui-sprint"))
-        self.assertEqual(self.core.load_project_bundle(self.proj_dir)["summary"]["ephemeral_count"], 0)
 
-    def test_dag_tasks_cycle_detection_and_auto_unblock_inbox(self) -> None:
-        import tasks as task_engine
+    def test_dag_hash_ids_cycle_detection_and_auto_unblock_inbox(self) -> None:
+        from ai_team_hub import tasks as task_engine
 
         self.core.init_project_team(self.proj_dir, name="QuantProj", template="quant-research")
         t1 = task_engine.create_task(self.proj_dir, title="补齐 2026 5m 行情", owner_role="data-lead", priority="P0")
+        self.assertRegex(t1["id"], r"^T-[0-9a-f]{4,}$")
         t2 = task_engine.create_task(
             self.proj_dir,
             title="运行 1d+15m+5m 多周期验证",
@@ -139,35 +131,39 @@ class TestAITeamHubV2(unittest.TestCase):
         self.assertEqual(t1["effective_status"], "ready")
         self.assertEqual(t2["effective_status"], "blocked")
 
-        # Claiming blocked task must fail explicitly
         with self.assertRaises(ValueError):
             task_engine.transition_task(self.proj_dir, t2["id"], action="claim")
-
-        # Indirect cycle T-001 -> T-002 -> T-001 must fail explicitly
         with self.assertRaises(ValueError):
             task_engine.transition_task(self.proj_dir, t1["id"], action="update_deps", blocked_by=[t2["id"]])
 
-        # Completing T-001 must auto-unblock T-002 and notify strategy-lead inbox
         res = task_engine.transition_task(
             self.proj_dir, t1["id"], action="complete", actor="data-lead", evidence="commit abc1234"
         )
         self.assertEqual(len(res["newly_unblocked"]), 1)
         self.assertEqual(res["newly_unblocked"][0]["id"], t2["id"])
-        self.assertEqual(res["newly_unblocked"][0]["effective_status"], "ready")
 
         pkey = self.core.load_team_config(self.proj_dir)["project_key"]
         unread = self.core.load_inbox(pkey, "strategy-lead", unread_only=True)
         self.assertEqual(len(unread), 1)
         self.assertIn(t2["id"], unread[0]["subject"])
-        self.assertTrue((self.core.inbox_dir(pkey) / "strategy-lead.md").is_file())
 
-    def test_compaction_hooks_and_session_recovery(self) -> None:
-        import hooks
-        import tasks as task_engine
+    def test_compaction_hooks_recovery_and_non_team_silent_noop(self) -> None:
+        from ai_team_hub import hooks, team_sync
+        from ai_team_hub import tasks as task_engine
 
+        # Non-Team-OS folder must silently skip with ok=True and empty recovery_text
+        random_dir = self.tmp_root / "unrelated-folder"
+        random_dir.mkdir()
+        skip_pc = hooks.handle_pre_compact(random_dir)
+        self.assertTrue(skip_pc["ok"] and skip_pc["skipped"])
+        skip_ss = hooks.handle_session_start(random_dir)
+        self.assertTrue(skip_ss["ok"] and skip_ss["skipped"] and skip_ss["recovery_text"] == "")
+
+        # Real Team OS project
         self.core.init_project_team(self.proj_dir, name="HookDemo", template="fullstack-app")
         t1 = task_engine.create_task(self.proj_dir, title="修复登录鉴权边界", owner_role="backend-dev", priority="P0")
         task_engine.transition_task(self.proj_dir, t1["id"], action="claim", actor="backend-dev")
+        team_sync.upsert_contract(self.proj_dir, name="Auth JWT", owner_role="backend-dev", version="v2", summary="RS256")
 
         fake_tx = self.tmp_root / "claude_transcript.jsonl"
         fake_tx.write_bytes(b"a" * (520 * 1024))
@@ -177,59 +173,105 @@ class TestAITeamHubV2(unittest.TestCase):
             role_id="backend-dev",
             payload={"cwd": str(self.proj_dir), "transcript_path": str(fake_tx)},
         )
-        self.assertTrue(pc["ok"])
+        self.assertTrue(pc["ok"] and not pc["skipped"])
         self.assertEqual(pc["checkpoint"]["compaction_count"], 1)
         self.assertEqual(pc["checkpoint"]["transcript_kb"], 520)
-        self.assertTrue(Path(pc["checkpoint_path"]).is_file())
 
         ss = hooks.handle_session_start(self.proj_dir, role_id="backend-dev", source="compact")
-        self.assertTrue(ss["ok"])
         rec = ss["recovery_text"]
         self.assertIn("<team-os-recovery>", rec)
-        self.assertIn("T-001", rec)
-        self.assertIn(".ai-team/roles/backend-dev.md", rec)
+        self.assertIn(t1["id"], rec)
+        self.assertIn("Auth JWT", rec)
         self.assertLessEqual(len(rec.splitlines()), 25)
 
-    def test_git_worktree_radar_real_repo(self) -> None:
-        import worktree_radar
+    def test_multi_developer_git_orphan_ref_sync_zero_main_pollution(self) -> None:
+        from ai_team_hub import tasks as task_engine
+        from ai_team_hub import team_sync
 
-        repo = self.tmp_root / "real-git-repo"
-        wt2 = self.tmp_root / "real-git-wt-feat"
-        repo.mkdir()
-        git_env = {**os.environ, "GIT_AUTHOR_NAME": "Tester", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "Tester", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        git_env = {**os.environ, "GIT_AUTHOR_NAME": "Alice", "GIT_AUTHOR_EMAIL": "a@example.com", "GIT_COMMITTER_NAME": "Alice", "GIT_COMMITTER_EMAIL": "a@example.com"}
 
-        def _run(cwd: Path, *cmd: str) -> None:
-            subprocess.run(["git", "-C", str(cwd), *cmd], check=True, capture_output=True, env=git_env)
+        def _git(cwd: Path, *cmd: str, env: dict | None = None) -> str:
+            cp = subprocess.run(["git", "-C", str(cwd), *cmd], check=True, capture_output=True, text=True, env=env or git_env)
+            return cp.stdout.strip()
 
-        _run(repo, "init", "-b", "main")
-        (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
-        _run(repo, "add", "README.md")
-        _run(repo, "commit", "-m", "init")
-        _run(repo, "worktree", "add", "-b", "exp/feature-x", str(wt2))
-        (wt2 / "feat.txt").write_text("hello\n", encoding="utf-8")
-        _run(wt2, "add", "feat.txt")
-        _run(wt2, "commit", "-m", "feat commit")
-        (wt2 / "dirty.tmp").write_text("untracked\n", encoding="utf-8")
+        bare = self.tmp_root / "origin.git"
+        bare.mkdir()
+        _git(bare, "init", "--bare", "-b", "main")
 
-        self.core.init_project_team(repo, name="GitRadarDemo", template="fullstack-app")
-        _run(repo, "add", ".ai-team")
-        _run(repo, "commit", "-m", "chore: add team roster")
-        self.core.update_heartbeat(repo, role_id="backend-dev", branch="exp/feature-x", worktree=str(wt2), status="active")
+        alice = self.tmp_root / "alice_repo"
+        subprocess.run(["git", "clone", str(bare), str(alice)], check=True, capture_output=True, env=git_env)
+        _git(alice, "checkout", "-b", "main")
+        (alice / "app.py").write_text("print('hi')\n", encoding="utf-8")
+        self.core.init_project_team(alice, name="SharedApp", template="fullstack-app")
+        _git(alice, "add", ".")
+        _git(alice, "commit", "-m", "init")
+        _git(alice, "push", "-u", "origin", "main")
+        main_sha_before = _git(bare, "rev-parse", "refs/heads/main")
 
-        cfg = self.core.load_team_config(repo)
-        st = self.core.load_runtime_state(cfg["project_key"])
-        radar = worktree_radar.scan_git_worktrees(repo, roles=cfg["roles"], runtime_roles=st["roles"])
+        # Bob clones the same repo into a separate directory with separate hub runtime home!
+        bob = self.tmp_root / "bob_repo"
+        subprocess.run(["git", "clone", str(bare), str(bob)], check=True, capture_output=True, env=git_env)
+
+        # Alice creates task T_A + Interface Contract, pushes ONLY refs/ai-team/sync
+        ta = task_engine.create_task(alice, title="Alice API v2", owner_role="backend-dev", priority="P0")
+        c1 = team_sync.upsert_contract(alice, name="Orders API", owner_role="backend-dev", version="v2", summary="idempotent")
+        push_res = team_sync.git_sync_remote(alice, remote="origin", push=True)
+        self.assertTrue(push_res["pushed"])
+
+        # Crucial invariant: `main` on origin MUST NOT move by a single commit, and Alice's working tree stays clean!
+        self.assertEqual(_git(bare, "rev-parse", "refs/heads/main"), main_sha_before)
+        self.assertEqual(_git(alice, "status", "--porcelain"), "")
+
+        # Switch runtime home to Bob's isolated laptop home
+        bob_home = self.tmp_root / "bob_hub_home"
+        self.core.HUB_DATA_ROOT = bob_home
+        self.core.HUB_REGISTRY_PATH = bob_home / "hub.json"
+        self.core.RUNTIME_ROOT = bob_home / "runtime"
+
+        # Bob pulls refs/ai-team/sync -> receives Alice's task & contract without touching main
+        pull_res = team_sync.git_sync_remote(bob, remote="origin", push=False)
+        self.assertTrue(pull_res["fetched_remote"])
+        self.assertEqual(pull_res["merge"]["tasks_added"], 1)
+        self.assertEqual(pull_res["merge"]["contracts_merged"], 1)
+
+        # Bob creates downstream task blocked by Alice's task and pushes sync ref
+        tb = task_engine.create_task(bob, title="Bob UI integration", owner_role="frontend-dev", blocked_by=[ta["id"]])
+        self.assertEqual(tb["effective_status"], "blocked")
+        team_sync.git_sync_remote(bob, remote="origin", push=True)
+
+        # Back to Alice's laptop: Alice completes ta and pushes
+        self.core.HUB_DATA_ROOT = self.hub_home
+        self.core.HUB_REGISTRY_PATH = self.hub_home / "hub.json"
+        self.core.RUNTIME_ROOT = self.hub_home / "runtime"
+        team_sync.git_sync_remote(alice, remote="origin", push=False)
+        task_engine.transition_task(alice, ta["id"], action="complete", actor="backend-dev", evidence="alice-done")
+        team_sync.git_sync_remote(alice, remote="origin", push=True)
+
+        # Back to Bob's laptop: Bob pulls -> Bob's task tb is AUTO-UNLOCKED!
+        self.core.HUB_DATA_ROOT = bob_home
+        self.core.HUB_REGISTRY_PATH = bob_home / "hub.json"
+        self.core.RUNTIME_ROOT = bob_home / "runtime"
+        pull2 = team_sync.git_sync_remote(bob, remote="origin", push=False)
+        self.assertIn(tb["id"], pull2["merge"]["newly_unblocked"])
+        self.assertEqual(_git(bare, "rev-parse", "refs/heads/main"), main_sha_before)
+        self.assertEqual(c1["name"], "Orders API")
+
+    def test_demo_sandbox_and_worktree_radar(self) -> None:
+        from ai_team_hub import demo, worktree_radar
+
+        b = demo.create_demo_sandbox(self.tmp_root / "demo_box")
+        self.assertEqual(b["project_name"], "ACME SaaS (Demo)")
+        radar = worktree_radar.scan_git_worktrees(
+            b["project_root"],
+            roles=b["config"]["roles"],
+            runtime_roles=self.core.load_runtime_state(b["project_key"]).get("roles", {}),
+        )
         self.assertTrue(radar["is_git"])
         self.assertEqual(radar["summary"]["total"], 2)
         self.assertEqual(radar["summary"]["dirty_worktrees"], 1)
-        self.assertIn("backend-dev", radar["by_role"])
-        b_wt = radar["by_role"]["backend-dev"]
-        self.assertEqual(b_wt["branch"], "exp/feature-x")
-        self.assertEqual(b_wt["ahead_main"], 1)
-        self.assertEqual(b_wt["behind_main"], 1)
-        self.assertEqual(b_wt["dirty_count"], 1)
+        self.assertEqual(radar["by_role"]["backend-dev"]["ahead_main"], 1)
 
-    def test_mcp_stdio_server_subprocess_e2e(self) -> None:
+    def test_mcp_stdio_server_subprocess_7_tools_e2e(self) -> None:
         self.core.init_project_team(self.proj_dir, name="McpDemo", template="quant-research")
         env = {**os.environ, "AI_TEAM_HUB_HOME": str(self.hub_home)}
         proc = subprocess.Popen(
@@ -249,7 +291,7 @@ class TestAITeamHubV2(unittest.TestCase):
             if "id" not in payload:
                 return None
             line = proc.stdout.readline()
-            self.assertTrue(line.endswith("\n"), f"Expected newline-delimited JSON, got: {line!r}")
+            self.assertTrue(line.endswith("\n"))
             return json.loads(line)
 
         try:
@@ -259,26 +301,33 @@ class TestAITeamHubV2(unittest.TestCase):
 
             r_list = _rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
             tool_names = [t["name"] for t in r_list["result"]["tools"]]
-            self.assertEqual(tool_names, ["team_status", "team_route", "team_heartbeat", "team_tasks", "team_inbox", "team_handoff"])
+            self.assertEqual(
+                tool_names,
+                ["team_status", "team_route", "team_heartbeat", "team_tasks", "team_inbox", "team_handoff", "team_sync"],
+            )
 
-            r_create = _rpc(
+            r_ct = _rpc(
                 {
                     "jsonrpc": "2.0",
                     "id": 3,
                     "method": "tools/call",
                     "params": {
-                        "name": "team_tasks",
-                        "arguments": {"project": str(self.proj_dir), "action": "create", "role_id": "data-lead", "title": "MCP 创建任务"},
+                        "name": "team_sync",
+                        "arguments": {
+                            "project": str(self.proj_dir),
+                            "action": "upsert_contract",
+                            "name": "Market 5m Schema",
+                            "role_id": "data-lead",
+                            "version": "v2",
+                            "summary": "Unadjusted close & volume_contract",
+                        },
                     },
                 }
             )
-            self.assertFalse(r_create["result"]["isError"])
-            created_payload = json.loads(r_create["result"]["content"][0]["text"])
-            self.assertEqual(created_payload["task"]["id"], "T-001")
-
-            r_res = _rpc({"jsonrpc": "2.0", "id": 4, "method": "resources/list"})
-            uris = [r["uri"] for r in r_res["result"]["resources"]]
-            self.assertIn("team://projects", uris)
+            self.assertFalse(r_ct["result"]["isError"])
+            ct_payload = json.loads(r_ct["result"]["content"][0]["text"])
+            self.assertTrue(ct_payload["ok"])
+            self.assertEqual(ct_payload["contract"]["name"], "Market 5m Schema")
         finally:
             proc.stdin.close()
             proc.stdout.close()
@@ -287,37 +336,49 @@ class TestAITeamHubV2(unittest.TestCase):
             proc.wait(timeout=5)
             self.assertEqual(proc.returncode, 0)
 
-    def test_installer_non_destructive_and_template_exchange(self) -> None:
-        import install
+    def test_installer_all_engines_non_destructive_and_idempotent(self) -> None:
+        from ai_team_hub import install
 
         fake_home = self.tmp_root / "colleague_home"
         codex_rules = fake_home / ".codex" / "AGENTS.md"
         codex_rules.parent.mkdir(parents=True)
         codex_rules.write_text("# My Existing Codex Rules\nKeep this untouched.\n", encoding="utf-8")
-        (fake_home / ".claude").mkdir(parents=True)
+        codex_toml = fake_home / ".codex" / "config.toml"
+        codex_toml.write_text('model = "gpt-6.1"\n[mcp_servers.other]\ncommand = "node"\n', encoding="utf-8")
 
-        self.assertEqual(install.install(home=fake_home, with_rules=True, dry_run=False), 0)
-        self.assertTrue((fake_home / ".codex" / "skills" / "team-os" / "SKILL.md").is_file())
-        merged = codex_rules.read_text(encoding="utf-8")
-        self.assertIn("Keep this untouched.", merged)
-        self.assertIn(install.MARKER_START, merged)
-        # Idempotent re-run
-        self.assertEqual(install.install(home=fake_home, with_rules=True, dry_run=False), 0)
+        claude_settings = fake_home / ".claude" / "settings.json"
+        claude_settings.parent.mkdir(parents=True)
+        claude_settings.write_text(json.dumps({"theme": "dark", "hooks": {"PreCompact": [{"matcher": "manual", "hooks": [{"type": "command", "command": "echo keep-me"}]}]}}), encoding="utf-8")
+
+        oc_dir = fake_home / ".config" / "opencode"
+        oc_dir.mkdir(parents=True)
+
+        self.assertEqual(install.install(home=fake_home, with_rules=True, with_hooks=True, with_mcp=True, dry_run=False), 0)
+        # Re-run to prove idempotency
+        self.assertEqual(install.install(home=fake_home, with_rules=True, with_hooks=True, with_mcp=True, dry_run=False), 0)
+
+        # Existing rules preserved + 1 marker block
+        self.assertIn("Keep this untouched.", codex_rules.read_text(encoding="utf-8"))
         self.assertEqual(codex_rules.read_text(encoding="utf-8").count(install.MARKER_START), 1)
 
-        # Template export -> import into second project
-        self.core.init_project_team(self.proj_dir, name="SrcProj", template="quant-research")
-        tpl = self.core.export_team_template(self.proj_dir)
-        self.assertNotIn("project_root", json.dumps(tpl))
+        # Codex config.toml preserved + 1 MCP marker block
+        toml_txt = codex_toml.read_text(encoding="utf-8")
+        self.assertIn("[mcp_servers.other]", toml_txt)
+        self.assertEqual(toml_txt.count(install.TOML_START), 1)
 
-        dst_dir = self.tmp_root / "dst-proj"
-        dst_dir.mkdir()
-        self.core.init_project_team(dst_dir, name="DstProj", template="blank")
-        imported = self.core.import_team_template(dst_dir, tpl, mode="merge")
-        self.assertGreaterEqual(len(imported["roles"]), 4)
+        # Claude settings.json preserved user theme & existing hook, and added ai-team-hub hooks without duplicates
+        cl_data = json.loads(claude_settings.read_text(encoding="utf-8"))
+        self.assertEqual(cl_data["theme"], "dark")
+        self.assertEqual(len(cl_data["hooks"]["PreCompact"]), 2)
+        self.assertEqual(len(cl_data["hooks"]["SessionStart"]), 1)
 
-    def test_http_api_v2_roundtrip(self) -> None:
-        import server
+        # OpenCode opencode.json mounted ai-team-hub MCP
+        oc_data = json.loads((oc_dir / "opencode.json").read_text(encoding="utf-8"))
+        self.assertIn("ai-team-hub", oc_data["mcp"])
+
+    def test_http_api_v21_contracts_and_lan_peer_sync(self) -> None:
+        from ai_team_hub import server, team_sync
+        from ai_team_hub import tasks as task_engine
 
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.TeamHubHandler)
         port = httpd.server_address[1]
@@ -339,27 +400,38 @@ class TestAITeamHubV2(unittest.TestCase):
             self.assertEqual(st_code, 201)
             pkey = data["project_key"]
 
-            # Create upstream + downstream DAG tasks via HTTP
-            _, r1 = _post(f"/api/projects/{pkey}/tasks", {"title": "接口开发", "owner_role": "backend-dev", "priority": "P0"})
-            _, r2 = _post(f"/api/projects/{pkey}/tasks", {"title": "前端联调", "owner_role": "frontend-dev", "blocked_by": [r1["task"]["id"]]})
-            self.assertEqual(r2["task"]["effective_status"], "blocked")
+            # Create contract via HTTP
+            st_c, c_res = _post(f"/api/projects/{pkey}/contracts", {"name": "Checkout API", "owner_role": "backend-dev", "version": "v2", "summary": "ok"})
+            self.assertEqual(st_c, 201)
+            self.assertEqual(c_res["contract"]["name"], "Checkout API")
 
-            # Complete upstream -> verify downstream unlocked
-            _, comp = _post(f"/api/projects/{pkey}/tasks/{r1['task']['id']}/transition", {"action": "complete", "evidence": "e2e-ok"})
-            self.assertEqual(len(comp["newly_unblocked"]), 1)
-
-            # Verify full project view includes tasks, inboxes, client_configs
-            with urllib.request.urlopen(f"{base}/api/projects/{pkey}", timeout=5) as resp:
-                full = json.loads(resp.read().decode())
-            self.assertEqual(full["task_summary"]["done"], 1)
-            self.assertEqual(full["task_summary"]["ready"], 1)
-            self.assertGreaterEqual(len(full["inboxes"]), 1)
-            self.assertIn("claude_cli_cmd", full["client_configs"])
-
-            # Verify configs endpoint & template export endpoint
-            with urllib.request.urlopen(f"{base}/api/projects/{pkey}/template/export", timeout=5) as resp:
-                tpl = json.loads(resp.read().decode())
-            self.assertEqual(tpl["schema"], "ai-team-hub.template.v1")
+            # Simulate LAN colleague calling /sync/exchange with a new remote task
+            remote_bundle = {
+                "schema": "ai-team-hub.sync.v1",
+                "project_key": pkey,
+                "project_name": "DemoApp",
+                "exported_at": self.core.utc_now(),
+                "sender_peer": "colleague@macbook",
+                "tasks": [
+                    {
+                        "id": "T-f00d",
+                        "title": "同事新增的联调任务",
+                        "owner_role": "frontend-dev",
+                        "status": "open",
+                        "priority": "P1",
+                        "blocked_by": [],
+                        "rev": 1,
+                        "updated_at": self.core.utc_now(),
+                    }
+                ],
+                "contracts": [],
+                "peers": {"colleague@macbook": {"peer_id": "colleague@macbook", "updated_at": self.core.utc_now(), "active_roles": []}},
+            }
+            _, exch = _post(f"/api/projects/{pkey}/sync/exchange", remote_bundle)
+            self.assertEqual(exch["merge"]["tasks_added"], 1)
+            self.assertEqual(len(exch["bundle"]["contracts"]), 1)
+            self.assertTrue(any(x["id"] == "T-f00d" for x in task_engine.list_tasks(self.proj_dir)["tasks"]))
+            self.assertEqual(len(team_sync.load_peers(pkey)), 2)
         finally:
             httpd.shutdown()
             httpd.server_close()

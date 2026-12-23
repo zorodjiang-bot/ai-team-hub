@@ -3,5 +3,8 @@ __pycache__/
 *.pyo
 .pytest_cache/
 *.tmp
+*.egg-info/
+build/
+dist/
 .DS_Store
 Thumbs.db

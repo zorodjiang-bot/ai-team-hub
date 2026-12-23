@@ -41,3 +41,9 @@
 3. **研发驾驶舱升级（Git Worktree 实时雷达 + DAG 看板 + 模板导入导出 + 一键配置中心）**
    - 只读并发扫描 `git worktree list --porcelain`，精确展示每个 worktree 的当前分支、HEAD 短 SHA、脏文件数、相对默认主线的 `↑ahead / ↓behind` 偏移量，并自动挂载到对应岗位卡片；
    - 新增可视化 **任务依赖图（DAG）看板**、**无路径泄漏的团队模板 JSON 导入/导出**，以及 **MCP / Hooks 跨端配置一键复制中心**。
+4. **多人多机协同与标准分发（v2.1 新增）**
+   - **抗碰撞短哈希任务 ID（`T-xxxx`）+ LWW-CRDT 无冲突合并**：多名同事离线并发建任务不撞号，合并时自动执行环路防死锁与下游任务自动解锁。
+   - **双通道同步（零污染 `main` 分支）**：
+     - **通道 A · 纯 Git 孤儿引用 (`refs/ai-team/sync`)**：直接调用底层 Git plumbing（`hash-object` / `mktree` / `commit-tree` / `update-ref`），每次远程拉取合并自动保留双亲（local + remote）实现严格 Fast-Forward 推送，**零工作区脏文件、零 `main` 提交污染**；
+     - **通道 B · 局域网点对点 HTTP 双向同步**：无需 Git 远端，同事间通过局域网地址一次请求完成双向 CRDT 合并（任务图、共享接口契约 `Contracts` 与在线分支雷达）。
+   - **标准 Python 命名空间包（`ai_team_hub`）**：`pyproject.toml` 规范打包，暴露 `ai-team-hub` / `team-hub-mcp` / `team-hub-install` 三个命令入口，绝不污染用户 `site-packages` 顶层命名空间，并内置 5 秒交互演示沙箱（`ai-team-hub demo --serve`）。
