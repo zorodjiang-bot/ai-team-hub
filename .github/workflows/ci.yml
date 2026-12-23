@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.10", "3.11", "3.12"]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Configure Git identity for worktree & sync tests
+        run: |
+          git config --global user.name "CI Tester"
+          git config --global user.email "ci@ai-team-hub.local"
+
+      - name: Run full E2E unit test suite (zero dependencies)
+        run: python -m unittest discover -s tests -v
+
+      - name: Verify PEP 621 package install and CLI entrypoints
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .
+          ai-team-hub --version
+          ai-team-hub configs > /dev/null || ai-team-hub configs > $null

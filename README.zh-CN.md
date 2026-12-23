@@ -18,6 +18,18 @@
 
 ---
 
+## 系统全景图
+
+```mermaid
+flowchart LR
+    A["任意 Coding Agent\n(T3 / Claude / Codex / OpenCode)"] <-->|"MCP stdio (7个低Token工具)"| M["mcp_server.py"]
+    A -->|"PreCompact / SessionStart"| H["hooks.py"]
+    U["项目负责人"] --> W["Web 研发驾驶舱 :8765"]
+    M & H & W --> R["~/.ai-team-hub/runtime/<project>\n(四维健康 · DAG · 契约 · 信箱)"]
+    R <-->|"Git 孤儿引用 refs/ai-team/sync\n(零污染 main)"| G["Git 远端"]
+    R <-->|"局域网 HTTP 双向 CRDT"| P["同事驾驶舱"]
+```
+
 ## 60 秒快速上手
 
 ### 1. 安装（零外部依赖，Python 3.10+）
@@ -81,7 +93,7 @@ ai-team-hub sync peer --project . --url http://192.168.1.25:8765
 ai-team-hub status --project .
 ai-team-hub worktrees --project .
 ai-team-hub task list --project . --ready
-ai-team-hub contract set --project . --name "行情5m契约" --owner data-lead --version v2 --consumers kronos-lead,techq-lead
+ai-team-hub contract set --project . --name "行情5m契约" --owner data-lead --version v2 --consumers strategy-lead,qa-verifier
 ai-team-hub configs
 python -m unittest discover -s tests -v
 ```

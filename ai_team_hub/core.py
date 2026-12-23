@@ -393,7 +393,7 @@ def preset_templates() -> dict[str, dict[str, Any]]:
                     "workspace_mode": "worktree",
                     "branch_hint": "data/",
                     "owned_paths": ["data/", "scripts/", "config/history_plan.yaml"],
-                    "routing_keywords": ["数据", "补数", "回填", "5分钟", "五分钟", "日线", "龙虎榜", "定时任务", "采集", "入库", "BaoStock", "巡检"],
+                    "routing_keywords": ["数据", "补数", "回填", "5分钟", "五分钟", "日线", "行情", "定时任务", "采集", "入库", "巡检"],
                 },
                 {
                     "role_id": "strategy-lead",

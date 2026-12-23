@@ -60,6 +60,16 @@ ai-team-hub demo --serve
 
 ## Architecture Overview
 
+```mermaid
+flowchart LR
+    A["Coding Agents\n(Claude / Codex / OpenCode / T3)"] <-->|"MCP stdio (7 lean tools)"| M["mcp_server.py"]
+    A -->|"PreCompact / SessionStart"| H["hooks.py"]
+    U["Human Lead"] --> W["Web Cockpit :8765"]
+    M & H & W --> R["~/.ai-team-hub/runtime/<project>\n(4-Dim Health · DAG · Contracts · Inbox)"]
+    R <-->|"Orphan ref: refs/ai-team/sync\n(Zero main pollution)"| G["Git Remote"]
+    R <-->|"LAN HTTP CRDT"| P["Teammate Cockpit"]
+```
+
 ```text
 your-project/
 └── .ai-team/                         # Tracked in Git (portable, zero personal paths)

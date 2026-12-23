@@ -436,6 +436,24 @@ class TestAITeamHubV21(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+    def test_no_personal_or_private_leaks(self) -> None:
+        """Guard open-source repo against leaking local machine paths, personal names, or private project terms."""
+        import re
+
+        forbidden = re.compile(r"C:\\Users\\Administrator|C:/Users/Administrator|E:\\AIProject|E:/AIProject|tradingAgent|Kronos|TechQ|BaoStock", re.IGNORECASE)
+        skip_dirs = {".git", "__pycache__", ".pytest_cache", "build", "dist", "ai_team_hub.egg-info"}
+        hits: list[str] = []
+        for p in HUB_DIR.rglob("*"):
+            if not p.is_file() or any(part in skip_dirs for part in p.parts):
+                continue
+            if p.name == "test_hub.py":
+                continue
+            text = p.read_text(encoding="utf-8", errors="ignore")
+            m = forbidden.search(text)
+            if m:
+                hits.append(f"{p.relative_to(HUB_DIR)}: matched '{m.group(0)}'")
+        self.assertEqual(hits, [], f"Privacy/private-repo leaks found: {hits}")
+
 
 if __name__ == "__main__":
     unittest.main()
