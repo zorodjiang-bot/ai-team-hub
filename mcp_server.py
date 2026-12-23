@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+"""Zero-dependency standard Model Context Protocol (MCP) stdio server for AI Team Hub.
+
+Implements newline-delimited JSON-RPC 2.0 over stdio strictly per MCP specification:
+- Never writes non-protocol text to stdout (diagnostics go strictly to stderr).
+- Exposes 6 lean, low-token tools + read-only MCP resources to avoid tool schema bloat.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import core  # noqa: E402
+import hooks  # noqa: E402
+import tasks as task_engine  # noqa: E402
+import worktree_radar  # noqa: E402
+
+SERVER_NAME = "ai-team-hub"
+SERVER_VERSION = "2.0.0"
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+
+
+def _log(msg: str) -> None:
+    sys.stderr.write(f"[{SERVER_NAME}] {msg}\n")
+    sys.stderr.flush()
+
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "team_status",
+        "description": "Get project Team OS status: roles, 4-dim context health, ready DAG tasks, pending UI actions, and optional git worktree radar.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "description": "Project path (defaults to current working dir)."},
+                "include_worktrees": {"type": "boolean", "description": "Include live read-only git worktree status (default true)."},
+            },
+        },
+    },
+    {
+        "name": "team_route",
+        "description": "Simulate front-desk triage routing for a user request against project roles and escape phrases.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string"},
+                "text": {"type": "string", "description": "User request text to route."},
+            },
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "team_heartbeat",
+        "description": "Update a role's live runtime state (thread, generation, item/run counts, compaction count, transcript KB/file, milestone flag, summary).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string"},
+                "role_id": {"type": "string"},
+                "thread_id": {"type": "string"},
+                "thread_link": {"type": "string"},
+                "generation": {"type": "integer"},
+                "items": {"type": "integer"},
+                "runs": {"type": "integer"},
+                "compactions": {"type": "integer"},
+                "transcript_kb": {"type": "integer"},
+                "transcript_file": {"type": "string"},
+                "milestone_ready": {"type": "boolean"},
+                "status": {"type": "string", "enum": ["active", "unassigned", "retired"]},
+                "summary": {"type": "string"},
+                "branch": {"type": "string"},
+                "worktree": {"type": "string"},
+                "archive_previous": {"type": "boolean"},
+            },
+            "required": ["role_id"],
+        },
+    },
+    {
+        "name": "team_tasks",
+        "description": "Manage cross-role dependency DAG tasks (`list`, `ready`, `create`, `claim`, `complete`, `block`, `reopen`, `cancel`). Completing a task auto-unlocks dependents.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string"},
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "ready", "create", "claim", "complete", "block", "reopen", "cancel"],
+                },
+                "task_id": {"type": "string"},
+                "role_id": {"type": "string", "description": "Owner role for create or filter for list/ready."},
+                "title": {"type": "string"},
+                "description": {"type": "string"},
+                "priority": {"type": "string", "enum": ["P0", "P1", "P2"]},
+                "blocked_by": {"type": "array", "items": {"type": "string"}},
+                "actor": {"type": "string"},
+                "evidence": {"type": "string"},
+                "note": {"type": "string"},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "team_inbox",
+        "description": "Cross-agent role inbox for non-T3/CLI handoffs and unblock notices (`send`, `read`, `ack`).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string"},
+                "action": {"type": "string", "enum": ["send", "read", "ack"]},
+                "role_id": {"type": "string", "description": "Target role_id (to_role for send; owner for read/ack)."},
+                "from_role": {"type": "string"},
+                "subject": {"type": "string"},
+                "body": {"type": "string"},
+                "evidence": {"type": "string"},
+                "message_id": {"type": "string"},
+                "unread_only": {"type": "boolean"},
+            },
+            "required": ["action", "role_id"],
+        },
+    },
+    {
+        "name": "team_handoff",
+        "description": "Read or update a role's compact handoff doc (`.ai-team/roles/<role_id>.md`), save a pre-compaction checkpoint, or enqueue a Web UI thread action.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string"},
+                "action": {"type": "string", "enum": ["read_doc", "write_doc", "checkpoint", "queue_action"]},
+                "role_id": {"type": "string"},
+                "content": {"type": "string", "description": "Markdown content for write_doc (keep <=200 lines)."},
+                "action_type": {"type": "string", "description": "For queue_action: launch_role|handoff_role|retire_role|rename_role."},
+                "note": {"type": "string"},
+            },
+            "required": ["action", "role_id"],
+        },
+    },
+]
+
+
+def _compact_status(project: str, include_worktrees: bool = True) -> dict[str, Any]:
+    bundle = core.load_project_bundle(project)
+    tinfo = task_engine.list_tasks(project)
+    roles_brief = []
+    for r in bundle["roles"]:
+        rt = r["runtime"]
+        h = r["health"]
+        roles_brief.append(
+            {
+                "role_id": r["role_id"],
+                "live_title": rt["live_title"],
+                "tenure": r["tenure"],
+                "status": rt["status"],
+                "health": h["level"],
+                "tier": h["resolved_tier"],
+                "items": rt["item_count"],
+                "runs": rt["run_count"],
+                "compactions": rt["compaction_count"],
+                "trigger_reasons": h["trigger_reasons"],
+                "thread_id": rt["thread_id"],
+                "thread_link": rt["thread_link"],
+                "summary": rt["summary"],
+            }
+        )
+    out: dict[str, Any] = {
+        "project_key": bundle["project_key"],
+        "project_name": bundle["project_name"],
+        "project_root": bundle["project_root"],
+        "triage_mode": bundle["config"].get("triage", {}).get("mode", "auto_forward"),
+        "summary": bundle["summary"],
+        "task_summary": tinfo["summary"],
+        "pending_actions": [a for a in bundle["pending_actions"] if a.get("status") == "pending"],
+        "roles": roles_brief,
+    }
+    if include_worktrees:
+        out["worktrees"] = worktree_radar.scan_git_worktrees(
+            project, roles=bundle["config"].get("roles", []), runtime_roles=core.load_runtime_state(bundle["project_key"]).get("roles", {})
+        )
+    return out
+
+
+def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
+    project = str(args.get("project") or ".")
+
+    if name == "team_status":
+        return _compact_status(project, include_worktrees=bool(args.get("include_worktrees", True)))
+
+    if name == "team_route":
+        return core.route_request(project, str(args.get("text", "")))
+
+    if name == "team_heartbeat":
+        cur = core.update_heartbeat(
+            project,
+            role_id=str(args["role_id"]),
+            thread_id=str(args.get("thread_id", "")),
+            thread_link=str(args.get("thread_link", "")),
+            generation=args.get("generation"),
+            run_count=args.get("runs"),
+            item_count=args.get("items"),
+            compaction_count=args.get("compactions"),
+            transcript_kb=args.get("transcript_kb"),
+            transcript_file=str(args.get("transcript_file", "")),
+            milestone_ready=args.get("milestone_ready"),
+            status=str(args.get("status", "active")),
+            summary=str(args.get("summary", "")),
+            branch=str(args.get("branch", "")),
+            worktree=str(args.get("worktree", "")),
+            archive_previous=bool(args.get("archive_previous", False)),
+        )
+        bundle = core.load_project_bundle(project)
+        role_view = next((r for r in bundle["roles"] if r["role_id"] == args["role_id"]), None)
+        return {"ok": True, "runtime": cur, "health": role_view["health"] if role_view else None}
+
+    if name == "team_tasks":
+        act = str(args["action"]).lower()
+        if act in ("list", "ready"):
+            return task_engine.list_tasks(project, role_id=args.get("role_id") or None, only_ready=(act == "ready"))
+        if act == "create":
+            t = task_engine.create_task(
+                project,
+                title=str(args.get("title", "")),
+                owner_role=str(args.get("role_id", "")),
+                description=str(args.get("description", "")),
+                priority=str(args.get("priority", "P1")),
+                blocked_by=args.get("blocked_by") or [],
+                created_by=str(args.get("actor", "agent")),
+            )
+            return {"ok": True, "task": t}
+        return task_engine.transition_task(
+            project,
+            str(args.get("task_id", "")),
+            action=act,
+            actor=str(args.get("actor", "agent")),
+            evidence=str(args.get("evidence", "")),
+            note=str(args.get("note", "")),
+            blocked_by=args.get("blocked_by"),
+        )
+
+    if name == "team_inbox":
+        act = str(args["action"]).lower()
+        rid = str(args["role_id"])
+        cfg = core.load_team_config(project)
+        pkey = cfg["project_key"]
+        if act == "read":
+            msgs = core.load_inbox(pkey, rid, unread_only=bool(args.get("unread_only", True)))
+            return {"role_id": rid, "count": len(msgs), "messages": msgs}
+        if act == "send":
+            msg = core.send_inbox_message(
+                project,
+                to_role=rid,
+                from_role=str(args.get("from_role", "agent")),
+                subject=str(args.get("subject", "")),
+                body=str(args.get("body", "")),
+                evidence=str(args.get("evidence", "")),
+            )
+            return {"ok": True, "message": msg}
+        if act == "ack":
+            msg = core.ack_inbox_message(project, role_id=rid, message_id=str(args.get("message_id", "")))
+            return {"ok": True, "message": msg}
+        raise ValueError(f"Unknown inbox action: {act}")
+
+    if name == "team_handoff":
+        act = str(args["action"]).lower()
+        rid = str(args["role_id"])
+        canonical = core.resolve_canonical_root(project)
+        cfg = core.load_team_config(canonical)
+        if act == "read_doc":
+            doc_p = core.role_doc_path(canonical, rid)
+            return {"role_id": rid, "path": doc_p.as_posix(), "content": doc_p.read_text(encoding="utf-8") if doc_p.is_file() else ""}
+        if act == "write_doc":
+            content = str(args.get("content", ""))
+            lines = content.splitlines()
+            if len(lines) > 220:
+                raise ValueError(f"Handoff doc too long ({len(lines)} lines); keep <=200 lines to prevent context bloat.")
+            doc_p = core.role_doc_path(canonical, rid)
+            core.atomic_write_text(doc_p, content)
+            core.append_event(cfg["project_key"], kind="doc", source=rid, target=rid, summary=f"更新交接记忆档案 ({len(lines)} 行)")
+            return {"ok": True, "path": doc_p.as_posix(), "lines": len(lines)}
+        if act == "checkpoint":
+            return hooks.handle_pre_compact(canonical, role_id=rid, increment_compaction=False)
+        if act == "queue_action":
+            item = core.enqueue_action(
+                cfg["project_key"],
+                action_type=str(args.get("action_type", "handoff_role")),
+                role_id=rid,
+                note=str(args.get("note", "")),
+            )
+            return {"ok": True, "action": item}
+        raise ValueError(f"Unknown handoff action: {act}")
+
+    raise KeyError(f"Unknown tool: {name}")
+
+
+def _list_resources() -> list[dict[str, Any]]:
+    reg = core.load_registry()
+    res = [
+        {
+            "uri": "team://projects",
+            "name": "Registered AI Team Hub Projects",
+            "mimeType": "application/json",
+            "description": "All local projects registered with AI Team Hub.",
+        }
+    ]
+    for pkey, meta in reg.get("projects", {}).items():
+        res.append(
+            {
+                "uri": f"team://project/{pkey}/status",
+                "name": f"{meta.get('name', pkey)} · Team Status",
+                "mimeType": "application/json",
+                "description": "Compact status, 4-dim health, and ready tasks for this project.",
+            }
+        )
+        res.append(
+            {
+                "uri": f"team://project/{pkey}/tasks",
+                "name": f"{meta.get('name', pkey)} · Task DAG",
+                "mimeType": "application/json",
+                "description": "Cross-role dependency task graph.",
+            }
+        )
+    return res
+
+
+def _read_resource(uri: str) -> dict[str, Any]:
+    if uri == "team://projects":
+        return {"uri": uri, "mimeType": "application/json", "text": json.dumps(core.load_registry(), ensure_ascii=False, indent=2)}
+
+    parts = uri.replace("team://", "", 1).split("/")
+    if len(parts) >= 3 and parts[0] == "project":
+        pkey = parts[1]
+        reg = core.load_registry()
+        entry = reg.get("projects", {}).get(pkey)
+        if not entry:
+            raise KeyError(f"Unknown project_key in resource URI: {pkey}")
+        root = entry["root"]
+        if parts[2] == "status":
+            data = _compact_status(root, include_worktrees=False)
+            return {"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, indent=2)}
+        if parts[2] == "tasks":
+            data = task_engine.list_tasks(root)
+            return {"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, indent=2)}
+        if len(parts) >= 5 and parts[2] == "role" and parts[4] == "doc":
+            rid = parts[3]
+            doc_p = core.role_doc_path(Path(root), rid)
+            text = doc_p.read_text(encoding="utf-8") if doc_p.is_file() else ""
+            return {"uri": uri, "mimeType": "text/markdown", "text": text}
+    raise KeyError(f"Unknown resource URI: {uri}")
+
+
+def handle_message(msg: dict[str, Any]) -> dict[str, Any] | None:
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+
+    # Notifications have no id -> no response required
+    if req_id is None:
+        return None
+
+    try:
+        if method == "initialize":
+            client_ver = str(params.get("protocolVersion") or SUPPORTED_PROTOCOL_VERSIONS[0])
+            ver = client_ver if client_ver in SUPPORTED_PROTOCOL_VERSIONS else SUPPORTED_PROTOCOL_VERSIONS[0]
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": ver,
+                    "capabilities": {
+                        "tools": {"listChanged": False},
+                        "resources": {"subscribe": False, "listChanged": False},
+                    },
+                    "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                },
+            }
+
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+
+        if method == "tools/list":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+
+        if method == "tools/call":
+            tname = str(params.get("name") or "")
+            targs = params.get("arguments") or {}
+            try:
+                result = dispatch_tool(tname, targs)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}],
+                        "isError": False,
+                    },
+                }
+            except Exception as exc:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps({"error": str(exc)}, ensure_ascii=False)}],
+                        "isError": True,
+                    },
+                }
+
+        if method == "resources/list":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": _list_resources()}}
+
+        if method == "resources/templates/list":
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "resourceTemplates": [
+                        {
+                            "uriTemplate": "team://project/{project_key}/role/{role_id}/doc",
+                            "name": "Role Handoff Document",
+                            "mimeType": "text/markdown",
+                        }
+                    ]
+                },
+            }
+
+        if method == "resources/read":
+            uri = str(params.get("uri") or "")
+            item = _read_resource(uri)
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"contents": [item]}}
+
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32601, "message": f"Method not found: {method}"},
+        }
+    except Exception as exc:
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32603, "message": str(exc)},
+        }
+
+
+def serve_stdio() -> int:
+    # Enforce UTF-8 + LF line endings on Windows/macOS/Linux
+    try:
+        sys.stdin.reconfigure(encoding="utf-8")
+        sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    except Exception:
+        pass
+
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError as exc:
+            err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}}
+            sys.stdout.write(json.dumps(err, ensure_ascii=False, separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+            continue
+
+        resp = handle_message(msg)
+        if resp is not None:
+            # Strict single-line JSON without embedded newlines
+            sys.stdout.write(json.dumps(resp, ensure_ascii=False, separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(serve_stdio())

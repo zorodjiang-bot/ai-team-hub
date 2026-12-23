@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Command-line interface for AI Team Hub (callable by any Coding Agent)."""
+"""Command-line interface for AI Team Hub (callable by any Coding Agent or lifecycle hook)."""
 
 from __future__ import annotations
 
@@ -11,11 +11,25 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import core  # noqa: E402
+import hooks  # noqa: E402
 import sync_agent_configs  # noqa: E402
+import tasks as task_engine  # noqa: E402
+import worktree_radar  # noqa: E402
 
 
 def _print_json(data: object) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def _read_optional_stdin_json() -> dict:
+    try:
+        if not sys.stdin.isatty():
+            raw = sys.stdin.read().strip()
+            if raw:
+                return json.loads(raw)
+    except Exception:
+        pass
+    return {}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -80,6 +94,86 @@ def main(argv: list[str] | None = None) -> int:
     pa_done.add_argument("--status", default="done", choices=["done", "cancelled"])
     pa_done.add_argument("--note", default="")
 
+    # Cross-role DAG tasks (Beads-inspired)
+    p_tk = sub.add_parser("task", help="Manage cross-role dependency DAG tasks")
+    tk_sub = p_tk.add_subparsers(dest="tk_cmd", required=True)
+    tk_ls = tk_sub.add_parser("list")
+    tk_ls.add_argument("--project", default=".")
+    tk_ls.add_argument("--role", default=None)
+    tk_ls.add_argument("--ready", action="store_true")
+    tk_new = tk_sub.add_parser("create")
+    tk_new.add_argument("--project", default=".")
+    tk_new.add_argument("--title", required=True)
+    tk_new.add_argument("--owner", required=True)
+    tk_new.add_argument("--desc", default="")
+    tk_new.add_argument("--priority", default="P1", choices=["P0", "P1", "P2"])
+    tk_new.add_argument("--blocked-by", default="", help="Comma-separated upstream task IDs (e.g. T-001,T-002)")
+    tk_new.add_argument("--by", default="user")
+    for act_name in ("claim", "complete", "block", "reopen", "cancel"):
+        sp = tk_sub.add_parser(act_name)
+        sp.add_argument("--project", default=".")
+        sp.add_argument("--id", required=True)
+        sp.add_argument("--actor", default="user")
+        sp.add_argument("--evidence", default="")
+        sp.add_argument("--note", default="")
+    tk_del = tk_sub.add_parser("delete")
+    tk_del.add_argument("--project", default=".")
+    tk_del.add_argument("--id", required=True)
+    tk_del.add_argument("--force", action="store_true")
+
+    # Cross-agent inbox
+    p_in = sub.add_parser("inbox", help="Cross-agent inbox messages")
+    in_sub = p_in.add_subparsers(dest="in_cmd", required=True)
+    in_s = in_sub.add_parser("send")
+    in_s.add_argument("--project", default=".")
+    in_s.add_argument("--to", required=True)
+    in_s.add_argument("--from", dest="src", default="user")
+    in_s.add_argument("--subject", default="")
+    in_s.add_argument("--body", required=True)
+    in_s.add_argument("--evidence", default="")
+    in_r = in_sub.add_parser("read")
+    in_r.add_argument("--project", default=".")
+    in_r.add_argument("--role", required=True)
+    in_r.add_argument("--all", action="store_true")
+    in_a = in_sub.add_parser("ack")
+    in_a.add_argument("--project", default=".")
+    in_a.add_argument("--role", required=True)
+    in_a.add_argument("--id", required=True)
+
+    # Git worktree radar
+    p_wt = sub.add_parser("worktrees", help="Scan live read-only Git Worktree radar")
+    p_wt.add_argument("--project", default=".")
+
+    # Compaction / session hooks
+    p_hk = sub.add_parser("hook", help="Compaction and session recovery lifecycle hooks")
+    hk_sub = p_hk.add_subparsers(dest="hk_cmd", required=True)
+    hk_pc = hk_sub.add_parser("pre-compact")
+    hk_pc.add_argument("--project", default=".")
+    hk_pc.add_argument("--role", default="")
+    hk_pc.add_argument("--no-increment", action="store_true")
+    hk_ss = hk_sub.add_parser("session-start")
+    hk_ss.add_argument("--project", default=".")
+    hk_ss.add_argument("--role", default="")
+    hk_ss.add_argument("--source", default="")
+    hk_ss.add_argument("--json", action="store_true")
+
+    # Portable team templates
+    p_tpl = sub.add_parser("template", help="Export or import portable team templates")
+    tpl_sub = p_tpl.add_subparsers(dest="tpl_cmd", required=True)
+    tpl_ex = tpl_sub.add_parser("export")
+    tpl_ex.add_argument("--project", default=".")
+    tpl_ex.add_argument("--out", default="")
+    tpl_im = tpl_sub.add_parser("import")
+    tpl_im.add_argument("--project", default=".")
+    tpl_im.add_argument("--file", required=True)
+    tpl_im.add_argument("--mode", default="merge", choices=["merge", "replace"])
+
+    # Client MCP & Hooks configs
+    sub.add_parser("configs", help="Print ready-to-use MCP & Hooks configs for Coding Agents")
+
+    # MCP stdio server
+    sub.add_parser("mcp", help="Run standard MCP JSON-RPC 2.0 stdio server")
+
     p_sync = sub.add_parser("sync-agents", help="Sync global rules & skills across Coding Agents")
     p_sync.add_argument("--check", action="store_true")
 
@@ -101,12 +195,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "status":
         bundle = core.load_project_bundle(args.project)
+        bundle["tasks"] = task_engine.list_tasks(args.project)
+        bundle["worktree_radar"] = worktree_radar.scan_git_worktrees(
+            args.project,
+            roles=bundle["config"].get("roles", []),
+            runtime_roles=core.load_runtime_state(bundle["project_key"]).get("roles", {}),
+        )
         _print_json(bundle)
         return 0
 
     if args.cmd == "route":
-        res = core.route_request(args.project, args.text)
-        _print_json(res)
+        _print_json(core.route_request(args.project, args.text))
         return 0
 
     if args.cmd == "heartbeat":
@@ -154,6 +253,106 @@ def main(argv: list[str] | None = None) -> int:
             item = core.complete_action(pkey, args.action_id, status=args.status, note=args.note)
             _print_json({"ok": True, "action": item})
             return 0
+
+    if args.cmd == "task":
+        if args.tk_cmd == "list":
+            _print_json(task_engine.list_tasks(args.project, role_id=args.role, only_ready=args.ready))
+            return 0
+        if args.tk_cmd == "create":
+            deps = [x.strip() for x in args.blocked_by.split(",") if x.strip()]
+            t = task_engine.create_task(
+                args.project,
+                title=args.title,
+                owner_role=args.owner,
+                description=args.desc,
+                priority=args.priority,
+                blocked_by=deps,
+                created_by=args.by,
+            )
+            _print_json({"ok": True, "task": t})
+            return 0
+        if args.tk_cmd == "delete":
+            ok = task_engine.delete_task(args.project, args.id, force=args.force)
+            _print_json({"ok": ok, "deleted": args.id})
+            return 0
+        res = task_engine.transition_task(
+            args.project,
+            args.id,
+            action=args.tk_cmd,
+            actor=args.actor,
+            evidence=args.evidence,
+            note=args.note,
+        )
+        _print_json({"ok": True, **res})
+        return 0
+
+    if args.cmd == "inbox":
+        if args.in_cmd == "send":
+            msg = core.send_inbox_message(
+                args.project,
+                to_role=args.to,
+                from_role=args.src,
+                subject=args.subject,
+                body=args.body,
+                evidence=args.evidence,
+            )
+            _print_json({"ok": True, "message": msg})
+            return 0
+        if args.in_cmd == "read":
+            cfg = core.load_team_config(args.project)
+            msgs = core.load_inbox(cfg["project_key"], args.role, unread_only=not args.all)
+            _print_json({"role_id": args.role, "count": len(msgs), "messages": msgs})
+            return 0
+        if args.in_cmd == "ack":
+            msg = core.ack_inbox_message(args.project, role_id=args.role, message_id=args.id)
+            _print_json({"ok": True, "message": msg})
+            return 0
+
+    if args.cmd == "worktrees":
+        cfg = core.load_team_config(args.project)
+        st = core.load_runtime_state(cfg["project_key"])
+        _print_json(worktree_radar.scan_git_worktrees(args.project, roles=cfg.get("roles", []), runtime_roles=st.get("roles", {})))
+        return 0
+
+    if args.cmd == "hook":
+        payload = _read_optional_stdin_json()
+        if args.hk_cmd == "pre-compact":
+            res = hooks.handle_pre_compact(
+                args.project, role_id=args.role, payload=payload, increment_compaction=not args.no_increment
+            )
+            _print_json(res)
+            return 0
+        if args.hk_cmd == "session-start":
+            res = hooks.handle_session_start(args.project, role_id=args.role, source=args.source, payload=payload)
+            if args.json:
+                _print_json(res)
+            elif res.get("recovery_text"):
+                print(res["recovery_text"])
+            return 0
+
+    if args.cmd == "template":
+        if args.tpl_cmd == "export":
+            tpl = core.export_team_template(args.project)
+            if args.out:
+                core.atomic_write_json(Path(args.out), tpl)
+                _print_json({"ok": True, "out": args.out, "roles": len(tpl["roles"])})
+            else:
+                _print_json(tpl)
+            return 0
+        if args.tpl_cmd == "import":
+            tpl = json.loads(Path(args.file).read_text(encoding="utf-8"))
+            bundle = core.import_team_template(args.project, tpl, mode=args.mode)
+            _print_json({"ok": True, "roles": len(bundle["roles"])})
+            return 0
+
+    if args.cmd == "configs":
+        _print_json(hooks.render_client_configs())
+        return 0
+
+    if args.cmd == "mcp":
+        import mcp_server  # noqa: E402
+
+        return mcp_server.serve_stdio()
 
     if args.cmd == "sync-agents":
         return sync_agent_configs.sync_all(check_only=args.check)
