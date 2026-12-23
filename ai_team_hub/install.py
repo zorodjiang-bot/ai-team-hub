@@ -21,8 +21,8 @@ from typing import Any
 from ai_team_hub import core, hooks
 
 PKG_DIR = Path(__file__).resolve().parent
-REPO_ROOT = PKG_DIR.parent if (PKG_DIR.parent / "cli.py").is_file() else PKG_DIR
-BUNDLED_SKILL = PKG_DIR / "skills" / "team-os"
+REPO_ROOT = Path(sys.executable).resolve().parent if core.is_frozen() else (PKG_DIR.parent if (PKG_DIR.parent / "cli.py").is_file() else PKG_DIR)
+BUNDLED_SKILL = core.resource_path("skills", "team-os")
 
 MARKER_START = "<!-- team-os-trigger:start -->"
 MARKER_END = "<!-- team-os-trigger:end -->"

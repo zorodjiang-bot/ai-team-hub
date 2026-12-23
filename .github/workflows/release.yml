@@ -1,0 +1,86 @@
+name: Release Standalone Binaries
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact_name: ai-team-hub-windows-x64.exe
+            built_bin: dist/ai-team-hub.exe
+          - os: macos-latest
+            artifact_name: ai-team-hub-macos-arm64
+            built_bin: dist/ai-team-hub
+          - os: ubuntu-latest
+            artifact_name: ai-team-hub-linux-x64
+            built_bin: dist/ai-team-hub
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run full unit test suite first
+        run: |
+          git config --global user.name "Release CI"
+          git config --global user.email "release@ai-team-hub.local"
+          python -m unittest discover -s tests -v
+
+      - name: Build zero-dependency single-file executable
+        run: |
+          python -m pip install --upgrade pip pyinstaller
+          python scripts/build_binary.py
+
+      - name: Smoke-test standalone executable (no Python needed at runtime)
+        shell: bash
+        run: |
+          BIN="${{ matrix.built_bin }}"
+          "$BIN" --version
+          "$BIN" configs | grep -q '"mode": "standalone_binary"'
+          mkdir -p release-artifacts
+          cp "$BIN" "release-artifacts/${{ matrix.artifact_name }}"
+
+      - name: Upload built binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: release-artifacts/${{ matrix.artifact_name }}
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        run: |
+          cd dist-release
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release with standalone binaries
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist-release/*

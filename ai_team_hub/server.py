@@ -15,8 +15,7 @@ from typing import Any
 from ai_team_hub import __version__, core, demo, hooks, sync_agent_configs, team_sync, worktree_radar
 from ai_team_hub import tasks as task_engine
 
-PKG_DIR = Path(__file__).resolve().parent
-UI_DIR = PKG_DIR / "ui"
+UI_DIR = core.resource_path("ui")
 
 
 def _resolve_project_by_key(project_key: str) -> Path:

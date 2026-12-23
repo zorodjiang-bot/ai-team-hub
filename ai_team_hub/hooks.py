@@ -205,32 +205,51 @@ def handle_session_start(
     return {"ok": True, "skipped": False, "role_id": rid, "health": h["level"], "recovery_text": text}
 
 
-def render_client_configs(hub_dir: Path | None = None, *, python_exe: str | None = None) -> dict[str, Any]:
-    """Generate exact, spec-compliant MCP & Hooks configs for every major Coding Agent."""
-    pkg_dir = Path(__file__).resolve().parent
-    repo_root = (hub_dir or pkg_dir.parent).resolve()
-    mcp_script = (repo_root / "mcp_server.py") if (repo_root / "mcp_server.py").is_file() else (pkg_dir / "mcp_server.py")
-    cli_script = (repo_root / "cli.py") if (repo_root / "cli.py").is_file() else (pkg_dir / "cli.py")
-    py = Path(python_exe or sys.executable).as_posix()
+def render_client_configs(hub_dir: Path | None = None, *, python_exe: str | None = None, frozen_binary: str | None = None) -> dict[str, Any]:
+    """Generate exact, spec-compliant MCP & Hooks configs for every major Coding Agent.
+
+    Automatically emits standalone binary invocations (`ai-team-hub mcp`, `ai-team-hub hook ...`)
+    when running inside a frozen single-file executable (zero Python required on colleague machines!).
+    """
+    use_frozen = bool(frozen_binary) or core.is_frozen()
+    if use_frozen:
+        bin_path = Path(frozen_binary or sys.executable).resolve().as_posix()
+        mcp_cmd = bin_path
+        mcp_args = ["mcp"]
+        cli_prefix = f'"{bin_path}"'
+        mcp_script_str = bin_path
+        cli_script_str = bin_path
+    else:
+        pkg_dir = Path(__file__).resolve().parent
+        repo_root = (hub_dir or pkg_dir.parent).resolve()
+        mcp_script = (repo_root / "mcp_server.py") if (repo_root / "mcp_server.py").is_file() else (pkg_dir / "mcp_server.py")
+        cli_script = (repo_root / "cli.py") if (repo_root / "cli.py").is_file() else (pkg_dir / "cli.py")
+        py = Path(python_exe or sys.executable).as_posix()
+        mcp_cmd = py
+        mcp_args = [mcp_script.as_posix()]
+        cli_prefix = f'"{py}" "{cli_script.as_posix()}"'
+        mcp_script_str = mcp_script.as_posix()
+        cli_script_str = cli_script.as_posix()
 
     claude_mcp = {
         "mcpServers": {
             "ai-team-hub": {
-                "command": py,
-                "args": [mcp_script.as_posix()],
+                "command": mcp_cmd,
+                "args": mcp_args,
             }
         }
     }
+    args_toml = ", ".join(f'"{a}"' for a in mcp_args)
     codex_toml = (
         "[mcp_servers.ai-team-hub]\n"
-        f'command = "{py}"\n'
-        f'args = ["{mcp_script.as_posix()}"]\n'
+        f'command = "{mcp_cmd}"\n'
+        f"args = [{args_toml}]\n"
     )
     opencode_json = {
         "mcp": {
             "ai-team-hub": {
                 "type": "local",
-                "command": [py, mcp_script.as_posix()],
+                "command": [mcp_cmd, *mcp_args],
                 "enabled": True,
             }
         }
@@ -243,7 +262,7 @@ def render_client_configs(hub_dir: Path | None = None, *, python_exe: str | None
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f'"{py}" "{cli_script.as_posix()}" hook pre-compact --project .',
+                            "command": f"{cli_prefix} hook pre-compact --project .",
                         }
                     ],
                 }
@@ -254,7 +273,7 @@ def render_client_configs(hub_dir: Path | None = None, *, python_exe: str | None
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f'"{py}" "{cli_script.as_posix()}" hook session-start --project . --source compact',
+                            "command": f"{cli_prefix} hook session-start --project . --source compact",
                         }
                     ],
                 }
@@ -268,19 +287,21 @@ def render_client_configs(hub_dir: Path | None = None, *, python_exe: str | None
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f'"{py}" "{cli_script.as_posix()}" hook session-start --project . --source codex',
+                            "command": f"{cli_prefix} hook session-start --project . --source codex",
                         }
                     ]
                 }
             ]
         }
     }
+    cli_add_args = " ".join(f'"{a}"' for a in mcp_args)
     return {
-        "python_exe": py,
-        "mcp_script": mcp_script.as_posix(),
-        "cli_script": cli_script.as_posix(),
+        "mode": "standalone_binary" if use_frozen else "python",
+        "command": mcp_cmd,
+        "mcp_script": mcp_script_str,
+        "cli_script": cli_script_str,
         "claude_mcp_json": json.dumps(claude_mcp, ensure_ascii=False, indent=2),
-        "claude_cli_cmd": f'claude mcp add ai-team-hub -- "{py}" "{mcp_script.as_posix()}"',
+        "claude_cli_cmd": f'claude mcp add ai-team-hub -- "{mcp_cmd}" {cli_add_args}',
         "codex_toml": codex_toml,
         "opencode_json": json.dumps(opencode_json, ensure_ascii=False, indent=2),
         "claude_hooks_json": json.dumps(claude_hooks, ensure_ascii=False, indent=2),

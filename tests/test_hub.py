@@ -454,6 +454,23 @@ class TestAITeamHubV21(unittest.TestCase):
                 hits.append(f"{p.relative_to(HUB_DIR)}: matched '{m.group(0)}'")
         self.assertEqual(hits, [], f"Privacy/private-repo leaks found: {hits}")
 
+    def test_frozen_binary_mode_configs_and_resources(self) -> None:
+        from ai_team_hub import hooks
+
+        # Verify bundled static assets resolve cleanly
+        self.assertTrue((self.core.resource_path("ui", "index.html")).is_file())
+        self.assertTrue((self.core.resource_path("skills", "team-os", "SKILL.md")).is_file())
+
+        # Verify standalone frozen binary emits zero-Python MCP & Hook invocations
+        fake_bin = (self.tmp_root / "ai-team-hub").resolve()
+        cfgs = hooks.render_client_configs(frozen_binary=str(fake_bin))
+        self.assertEqual(cfgs["mode"], "standalone_binary")
+        mcp_obj = json.loads(cfgs["claude_mcp_json"])
+        self.assertEqual(mcp_obj["mcpServers"]["ai-team-hub"]["command"], fake_bin.as_posix())
+        self.assertEqual(mcp_obj["mcpServers"]["ai-team-hub"]["args"], ["mcp"])
+        self.assertNotIn("python", cfgs["claude_hooks_json"].lower())
+        self.assertIn("hook pre-compact", cfgs["claude_hooks_json"])
+
 
 if __name__ == "__main__":
     unittest.main()

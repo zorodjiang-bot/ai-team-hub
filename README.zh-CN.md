@@ -32,7 +32,10 @@ flowchart LR
 
 ## 60 秒快速上手
 
-### 1. 安装（零外部依赖，Python 3.10+）
+### 1. 获取工具（零门槛任选一种）
+
+- **方式 A（推荐给前端 / TS / Java / Go 同事 · 零 Python 环境）**：从 GitHub Releases 直接下载对应系统的单文件可执行程序（`ai-team-hub-windows-x64.exe` / `macos-arm64` / `linux-x64`，由 `.github/workflows/release.yml` 自动构建），直接运行 `./ai-team-hub install --all` 与 `./ai-team-hub demo --serve`；
+- **方式 B（源码 / Python 3.10+）**：
 
 ```bash
 pip install -e .

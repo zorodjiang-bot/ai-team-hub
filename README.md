@@ -28,7 +28,16 @@ Running multiple AI coding agents on real repositories usually breaks in four pr
 
 ## 60-Second Quick Start
 
-### Option A · Install via `pip` / `pipx` / `uvx`
+### Option A · Zero-Python Standalone Binary (Ideal for TS / Frontend / Java / Go Teammates)
+
+Download `ai-team-hub-windows-x64.exe`, `ai-team-hub-macos-arm64`, or `ai-team-hub-linux-x64` from **GitHub Releases** (automatically built by `.github/workflows/release.yml` on every `v*.*.*` tag):
+
+```bash
+./ai-team-hub install --all
+./ai-team-hub demo --serve
+```
+
+### Option B · Install via `pip` / `pipx` / `uvx`
 
 ```bash
 # Editable or standard install (zero external dependencies)

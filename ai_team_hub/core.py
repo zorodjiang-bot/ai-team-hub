@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,6 +18,20 @@ from typing import Any
 HUB_DATA_ROOT = Path(os.environ.get("AI_TEAM_HUB_HOME", Path.home() / ".ai-team-hub"))
 HUB_REGISTRY_PATH = HUB_DATA_ROOT / "hub.json"
 RUNTIME_ROOT = HUB_DATA_ROOT / "runtime"
+
+
+def is_frozen() -> bool:
+    """Return True when running inside a PyInstaller standalone executable."""
+    return bool(getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"))
+
+
+def resource_path(*parts: str) -> Path:
+    """Resolve bundled static assets (`ui`, `skills/team-os`) in both source/wheel and PyInstaller single-binary builds."""
+    if is_frozen():
+        base = Path(getattr(sys, "_MEIPASS")) / "ai_team_hub"
+    else:
+        base = Path(__file__).resolve().parent
+    return base.joinpath(*parts)
 
 ROLE_CATEGORIES: dict[str, dict[str, Any]] = {
     "lead": {
