@@ -16,17 +16,18 @@ description: 跨项目、跨 Coding Agent 的持久化多角色 AI 团队协作�
    - `state.json`（岗位现役线程、代次、交互密度、压缩次数）、`tasks.json`（跨岗位 DAG 依赖任务图）、`inbox/<role_id>.json|.md`（结构化信箱）、`checkpoints/<role_id>.json`（压缩前检查点）、`events.jsonl`（审计流水）、`pending_actions.json`（UI 动作队列）。
 
 ### 优先调用方式：MCP 原生工具 > CLI 命令
-若当前客户端已接入 `ai-team-hub` MCP Server，直接调用 6 个低 Token 工具：
-- `team_status` / `team_route` / `team_heartbeat` / `team_tasks` / `team_inbox` / `team_handoff`
+若当前客户端已接入 `ai-team-hub` MCP Server，直接调用 7 个低 Token 工具：
+- `team_status` / `team_route` / `team_heartbeat` / `team_tasks` / `team_inbox` / `team_handoff` / `team_sync`
 
-若未接入 MCP，读取 `~/.ai-team-hub/hub.json` 的 `hub_code_dir`（记为 `<HUB>`）执行 CLI：
+若未接入 MCP，直接运行 `ai-team-hub`（或读取 `~/.ai-team-hub/hub.json` 的 `hub_code_dir` 记为 `<HUB>` 执行 `python <HUB>/cli.py`）：
 ```bash
-python <HUB>/cli.py status --project .
-python <HUB>/cli.py route --project . --text "用户需求"
-python <HUB>/cli.py task list --project . --ready
-python <HUB>/cli.py task complete --project . --id T-001 --evidence "<commit>"
-python <HUB>/cli.py inbox read --project . --role <role_id>
-python <HUB>/cli.py worktrees --project .
+ai-team-hub status --project .
+ai-team-hub route --project . --text "用户需求"
+ai-team-hub task list --project . --ready
+ai-team-hub task complete --project . --id T-xxxx --evidence "<commit>"
+ai-team-hub contract list --project .
+ai-team-hub sync snapshot --project .
+ai-team-hub worktrees --project .
 ```
 
 ---

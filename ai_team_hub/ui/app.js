@@ -85,6 +85,8 @@ function renderAll() {
   renderRoleGrids();
   renderWorktreeRadar();
   renderDagBoard();
+  renderContracts();
+  renderSyncPanel();
   renderTriagePanel();
   renderConfigSnippet();
   renderActivityPanel();
@@ -356,6 +358,68 @@ function renderDagBoard() {
       `;
     })
     .join("");
+}
+
+function renderContracts() {
+  const list = state.bundle.contracts || [];
+  const el = $("contractsList");
+  if (!list.length) {
+    el.innerHTML = `<div class="empty">暂无共享接口契约。点击右上角「+ 发布接口契约」固化上下游口径。</div>`;
+    return;
+  }
+  const roleMap = Object.fromEntries((state.bundle.roles || []).map((r) => [r.role_id, r.display_name]));
+  el.innerHTML = list
+    .map(
+      (c) => `
+    <div class="contract-card">
+      <div class="task-top">
+        <span class="mono task-id">${escapeHtml(c.id)}</span>
+        <span class="pill">${escapeHtml(c.version)}</span>
+        <span class="wt-badge ${c.status === "agreed" ? "wt-clean" : c.status === "draft" ? "wt-dirty" : "wt-behind"}">${escapeHtml(c.status)}</span>
+      </div>
+      <div class="task-title">${escapeHtml(c.name)}</div>
+      <div class="task-desc">${escapeHtml(c.summary)}</div>
+      <div class="meta-tags">
+        <span class="meta-chip">负责：${escapeHtml(roleMap[c.owner_role] || c.owner_role)}</span>
+        ${(c.consumers || []).length ? `<span class="meta-chip">消费方：${escapeHtml(c.consumers.join(", "))}</span>` : ""}
+        ${c.schema_or_path ? `<span class="meta-chip mono">${escapeHtml(c.schema_or_path)}</span>` : ""}
+      </div>
+      <div class="task-actions">
+        <button class="btn btn-ghost btn-xs" data-cdel="${escapeHtml(c.id)}">删除</button>
+      </div>
+    </div>
+  `
+    )
+    .join("");
+}
+
+function renderSyncPanel() {
+  const ss = state.bundle.sync_status || {};
+  const line = $("syncStatusLine");
+  line.innerHTML = ss.has_local_ref
+    ? `孤儿引用 <code>${escapeHtml(ss.ref)}</code> 已就绪（提交 <code>${escapeHtml(ss.ref_commit)}</code>，零污染 <code>main</code>）· 本机标识 <code>${escapeHtml(ss.local_peer)}</code>`
+    : `尚无本地 <code>${escapeHtml(ss.ref || "refs/ai-team/sync")}</code> 快照；点下方按钮即可打包（绝不改代码或 <code>main</code>）。`;
+
+  const peers = ss.peers || [];
+  const pl = $("peersList");
+  if (!peers.length) {
+    pl.innerHTML = `<div class="empty-sm">暂无已同步的多机队友记录。执行一次快照或局域网互同步后显示。</div>`;
+  } else {
+    pl.innerHTML = peers
+      .map((p) => {
+        const rolesTxt = (p.active_roles || []).map((r) => `${r.display_name} (${r.branch || "main"})`).join(" · ") || "待命中";
+        return `
+          <div class="list-item">
+            <div>
+              <div class="list-item-title mono">${escapeHtml(p.peer_id)}</div>
+              <div class="list-item-meta">${escapeHtml(rolesTxt)}</div>
+              <div class="list-item-meta">同步时间：${escapeHtml(p.updated_at || "")}</div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
 }
 
 function renderTriagePanel() {
@@ -718,6 +782,79 @@ function bindEvents() {
     }
   });
 
+  $("btnAddContract").addEventListener("click", () => {
+    populateRoleSelect("cOwner");
+    $("cName").value = "";
+    $("cVersion").value = "v1.0";
+    $("cConsumers").value = "";
+    $("cSchema").value = "";
+    $("cSummary").value = "";
+    $("contractModal").classList.remove("hidden");
+  });
+
+  $("contractForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api(`/api/projects/${encodeURIComponent(state.currentKey)}/contracts`, {
+        method: "POST",
+        body: JSON.stringify({
+          name: $("cName").value.trim(),
+          version: $("cVersion").value.trim() || "v1.0",
+          owner_role: $("cOwner").value,
+          status: $("cStatus").value,
+          consumers: $("cConsumers").value.trim(),
+          schema_or_path: $("cSchema").value.trim(),
+          summary: $("cSummary").value.trim(),
+        }),
+      });
+      $("contractModal").classList.add("hidden");
+      showToast("接口契约已发布，可随团队同步共享给同事");
+      await loadProject(state.currentKey);
+    } catch (err) {
+      showToast(`保存失败：${err.message}`);
+    }
+  });
+
+  $("btnGitSnapshot").addEventListener("click", async () => {
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/sync/snapshot`, {
+        method: "POST",
+        body: "{}",
+      });
+      showToast(`已写入孤儿引用 ${res.ref} (${res.commit.slice(0, 8)})，main 零污染`);
+      await loadProject(state.currentKey);
+    } catch (err) {
+      showToast(`快照失败：${err.message}`);
+    }
+  });
+
+  $("btnSyncPeer").addEventListener("click", async () => {
+    const url = $("peerUrlInput").value.trim();
+    if (!url) return showToast("请先输入同事的局域网驾驶舱地址");
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/sync/peer`, {
+        method: "POST",
+        body: JSON.stringify({ peer_url: url }),
+      });
+      const lm = res.local_merge || {};
+      showToast(`双向互同步完成：本机新增任务 ${lm.tasks_added || 0}、契约 ${lm.contracts_merged || 0}`);
+      await loadProject(state.currentKey);
+    } catch (err) {
+      showToast(`互同步失败：${err.message}`);
+    }
+  });
+
+  $("btnInitDemo").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/demo/init", { method: "POST", body: "{}" });
+      $("projectModal").classList.add("hidden");
+      showToast(`演示沙箱 ${res.project_name} 已就绪！`);
+      await loadHub(res.project_key);
+    } catch (err) {
+      showToast(`创建演示失败：${err.message}`);
+    }
+  });
+
   $("btnExportTpl").addEventListener("click", async () => {
     const tpl = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/template/export`);
     const blob = new Blob([JSON.stringify(tpl, null, 2)], { type: "application/json" });
@@ -818,6 +955,17 @@ function bindEvents() {
       } catch (err) {
         showToast(`操作失败：${err.message}`);
       }
+    }
+
+    const cdelBtn = e.target.closest("[data-cdel]");
+    if (cdelBtn) {
+      if (!confirm(`确定删除接口契约 ${cdelBtn.dataset.cdel}？`)) return;
+      await api(
+        `/api/projects/${encodeURIComponent(state.currentKey)}/contracts/${encodeURIComponent(cdelBtn.dataset.cdel)}`,
+        { method: "DELETE" }
+      );
+      showToast("接口契约已删除");
+      await loadProject(state.currentKey);
     }
 
     const ackBtn = e.target.closest("[data-ack-id]");

@@ -1,46 +1,77 @@
 #!/usr/bin/env python3
-"""Beads-inspired cross-role dependency DAG task engine for AI Team Hub.
+"""Beads-inspired cross-role dependency DAG task engine with collision-resistant hash IDs.
 
 Stores shared task graphs in `~/.ai-team-hub/runtime/<project_key>/tasks.json`
 so all git worktrees share one consistent, atomic, cycle-free dependency view.
-Completing an upstream task automatically unlocks downstream dependent tasks
-and delivers structured notifications to downstream role inboxes.
+Uses collision-resistant hash IDs (`T-a3f8`) for multi-developer CRDT sync safety,
+while remaining 100% backwards-compatible with legacy sequential IDs (`T-001`).
 """
 
 from __future__ import annotations
 
 import copy
+import getpass
+import hashlib
+import json
+import socket
+import subprocess
+import uuid
 from pathlib import Path
 from typing import Any
 
-import core
+from ai_team_hub import core
 
 VALID_PRIORITIES = ("P0", "P1", "P2")
 VALID_RAW_STATUSES = ("open", "in_progress", "blocked", "done", "cancelled")
 
 
+def current_author(project_root: str | Path | None = None) -> str:
+    """Resolve stable human/machine identifier for multi-developer task attribution."""
+    if project_root:
+        try:
+            cp = subprocess.run(
+                ["git", "-C", str(project_root), "config", "user.name"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            if cp.returncode == 0 and cp.stdout.strip():
+                return cp.stdout.strip()
+        except Exception:
+            pass
+    try:
+        return f"{getpass.getuser()}@{socket.gethostname()}"
+    except Exception:
+        return "local-user"
+
+
 def load_tasks_store(project_key: str) -> dict[str, Any]:
     tp = core.tasks_path(project_key)
     if not tp.is_file():
-        return {"version": 1, "project_key": project_key, "seq": 0, "tasks": [], "updated_at": core.utc_now()}
-    data = json_load_safe(tp)
+        return {"version": 2, "project_key": project_key, "seq": 0, "tasks": [], "updated_at": core.utc_now()}
+    data = json.loads(tp.read_text(encoding="utf-8"))
     data.setdefault("seq", len(data.get("tasks", [])))
     data.setdefault("tasks", [])
     return data
 
 
-def json_load_safe(path: Path) -> dict[str, Any]:
-    import json
-
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
 def save_tasks_store(project_key: str, store: dict[str, Any]) -> None:
+    store["version"] = 2
     store["updated_at"] = core.utc_now()
     core.atomic_write_json(core.tasks_path(project_key), store)
 
 
-def _has_cycle(tasks_by_id: dict[str, dict[str, Any]], node_id: str, new_deps: list[str]) -> bool:
+def _generate_hash_task_id(existing_ids: set[str], title: str, owner: str) -> str:
+    """Generate a short collision-resistant task ID (`T-xxxx`) safe across offline colleagues."""
+    for _ in range(32):
+        seed = f"{title}|{owner}|{uuid.uuid4().hex}".encode("utf-8")
+        cand = f"T-{hashlib.sha1(seed).hexdigest()[:4]}"
+        if cand not in existing_ids:
+            return cand
+    return f"T-{uuid.uuid4().hex[:6]}"
+
+
+def has_cycle(tasks_by_id: dict[str, dict[str, Any]], node_id: str, new_deps: list[str]) -> bool:
     """Return True if adding edges `node_id -> dep` introduces a cycle in the DAG."""
     if node_id in new_deps:
         return True
@@ -59,6 +90,26 @@ def _has_cycle(tasks_by_id: dict[str, dict[str, Any]], node_id: str, new_deps: l
     return False
 
 
+def _normalize_tid(raw: str) -> str:
+    s = str(raw or "").strip()
+    if s.lower().startswith("t-"):
+        suffix = s[2:]
+        # Preserve legacy T-001 uppercase; hash IDs lowercase hex after T-
+        return f"T-{suffix.lower()}" if any(c in "abcdefABCDEF" for c in suffix) else f"T-{suffix}"
+    return s
+
+
+def _resolve_existing_tid(tasks_by_id: dict[str, dict[str, Any]], raw: str) -> str:
+    clean = str(raw or "").strip()
+    if clean in tasks_by_id:
+        return clean
+    low = clean.lower()
+    for k in tasks_by_id:
+        if k.lower() == low:
+            return k
+    return _normalize_tid(clean)
+
+
 def enrich_tasks(raw_tasks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Compute derived effective_status (`ready`/`blocked`/etc.), unmet blockers, and reverse edges."""
     by_id = {t["id"]: t for t in raw_tasks}
@@ -72,6 +123,8 @@ def enrich_tasks(raw_tasks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]],
     counts = {"total": 0, "ready": 0, "in_progress": 0, "blocked": 0, "done": 0, "cancelled": 0}
     for t in raw_tasks:
         item = copy.deepcopy(t)
+        item.setdefault("rev", 1)
+        item.setdefault("author", "")
         raw_status = item.get("status", "open")
         deps = [d for d in item.get("blocked_by", []) if d in by_id]
         unmet = [
@@ -153,7 +206,8 @@ def create_task(
     if prio not in VALID_PRIORITIES:
         prio = "P1"
 
-    cfg = core.load_team_config(project_root)
+    canonical = core.resolve_canonical_root(project_root)
+    cfg = core.load_team_config(canonical)
     pkey = cfg["project_key"]
     known_roles = {r["role_id"] for r in cfg.get("roles", [])}
     if clean_owner != "unassigned" and clean_owner not in known_roles:
@@ -163,7 +217,7 @@ def create_task(
     tasks_by_id = {t["id"]: t for t in store["tasks"]}
     deps = []
     for raw_dep in blocked_by or []:
-        dep = str(raw_dep).strip().upper()
+        dep = _resolve_existing_tid(tasks_by_id, raw_dep)
         if not dep:
             continue
         if dep not in tasks_by_id:
@@ -171,9 +225,8 @@ def create_task(
         if dep not in deps:
             deps.append(dep)
 
-    seq = int(store.get("seq", 0)) + 1
-    task_id = f"T-{seq:03d}"
-    if _has_cycle(tasks_by_id, task_id, deps):
+    task_id = _generate_hash_task_id(set(tasks_by_id.keys()), clean_title, clean_owner)
+    if has_cycle(tasks_by_id, task_id, deps):
         raise ValueError(f"Dependency cycle detected for {task_id}")
 
     now = core.utc_now()
@@ -183,17 +236,18 @@ def create_task(
         "description": str(description or "").strip(),
         "owner_role": clean_owner,
         "created_by": str(created_by or "user").strip(),
+        "author": current_author(canonical),
         "priority": prio,
         "status": "open",
         "blocked_by": deps,
         "deliverable": str(deliverable or "").strip(),
         "evidence": "",
         "note": "",
+        "rev": 1,
         "created_at": now,
         "updated_at": now,
         "completed_at": "",
     }
-    store["seq"] = seq
     store["tasks"].append(task)
     save_tasks_store(pkey, store)
 
@@ -220,7 +274,6 @@ def transition_task(
     blocked_by: list[str] | None = None,
 ) -> dict[str, Any]:
     """Transition task state (`claim`, `complete`, `block`, `reopen`, `cancel`, `update_deps`)."""
-    tid = str(task_id or "").strip().upper()
     act = str(action or "").strip().lower()
     if act not in ("claim", "complete", "block", "reopen", "cancel", "update_deps"):
         raise ValueError(f"Unsupported task action: {act}")
@@ -229,8 +282,9 @@ def transition_task(
     pkey = cfg["project_key"]
     store = load_tasks_store(pkey)
     tasks_by_id = {t["id"]: t for t in store["tasks"]}
+    tid = _resolve_existing_tid(tasks_by_id, task_id)
     if tid not in tasks_by_id:
-        raise KeyError(f"Task not found: {tid}")
+        raise KeyError(f"Task not found: {task_id}")
 
     before_views, _ = enrich_tasks(store["tasks"])
     before_eff = {t["id"]: t["effective_status"] for t in before_views}
@@ -239,14 +293,14 @@ def transition_task(
     if blocked_by is not None:
         new_deps = []
         for raw_dep in blocked_by:
-            dep = str(raw_dep).strip().upper()
+            dep = _resolve_existing_tid(tasks_by_id, raw_dep)
             if not dep:
                 continue
             if dep not in tasks_by_id:
                 raise ValueError(f"Upstream dependency task not found: {dep}")
             if dep not in new_deps:
                 new_deps.append(dep)
-        if _has_cycle(tasks_by_id, tid, new_deps):
+        if has_cycle(tasks_by_id, tid, new_deps):
             raise ValueError(f"Cycle detected when setting blocked_by={new_deps} on {tid}")
         target["blocked_by"] = new_deps
 
@@ -270,6 +324,7 @@ def transition_task(
         target["evidence"] = str(evidence).strip()
     if note:
         target["note"] = str(note).strip()
+    target["rev"] = int(target.get("rev", 1)) + 1
     target["updated_at"] = core.utc_now()
     save_tasks_store(pkey, store)
 
@@ -312,10 +367,11 @@ def transition_task(
 
 
 def delete_task(project_root: str | Path, task_id: str, *, force: bool = False) -> bool:
-    tid = str(task_id or "").strip().upper()
     cfg = core.load_team_config(project_root)
     pkey = cfg["project_key"]
     store = load_tasks_store(pkey)
+    tasks_by_id = {t["id"]: t for t in store["tasks"]}
+    tid = _resolve_existing_tid(tasks_by_id, task_id)
     dependents = [t["id"] for t in store["tasks"] if tid in t.get("blocked_by", [])]
     if dependents and not force:
         raise ValueError(f"Task {tid} is referenced by downstream tasks: {', '.join(dependents)}")

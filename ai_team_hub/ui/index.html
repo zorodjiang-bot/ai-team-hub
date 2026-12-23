@@ -13,7 +13,7 @@
         <div class="brand">
           <span class="brand-dot"></span>
           <span class="brand-name">AI Team Hub</span>
-          <span class="brand-tag">Team OS v2</span>
+          <span class="brand-tag">Team OS v2.1</span>
         </div>
         <div class="project-picker">
           <select id="projectSelect" aria-label="选择项目"></select>
@@ -37,8 +37,8 @@
 
       <nav class="tabs" role="tablist">
         <button class="tab active" data-tab="roles">岗位编制与雷达</button>
-        <button class="tab" data-tab="tasks">任务依赖图 (DAG) <span class="badge badge-primary hidden" id="readyTaskBadge">0</span></button>
-        <button class="tab" data-tab="triage">分诊、模板与 MCP 接入</button>
+        <button class="tab" data-tab="tasks">任务 DAG 与契约 <span class="badge badge-primary hidden" id="readyTaskBadge">0</span></button>
+        <button class="tab" data-tab="triage">分诊、多人同步与 MCP</button>
         <button class="tab" data-tab="activity">协作动态与信箱 <span class="badge badge-amber hidden" id="unreadInboxBadge">0</span></button>
       </nav>
 
@@ -88,6 +88,17 @@
           </div>
         </div>
         <div class="dag-board" id="dagBoard"></div>
+
+        <div class="card mt-lg">
+          <div class="card-head-row">
+            <div>
+              <h3>跨岗位 / 跨同事接口契约 (Contracts)</h3>
+              <p class="sub">把关键 API、数据表结构或口径约定沉淀为结构化契约，跨人跨机同步共享，防止上下游割裂。</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="btnAddContract">+ 发布接口契约</button>
+          </div>
+          <div id="contractsList" class="contract-grid"></div>
+        </div>
       </section>
 
       <!-- Tab 3: Triage, Templates & MCP/Hooks -->
@@ -148,6 +159,19 @@
                 <button class="btn btn-secondary" id="btnExportTpl">下载模板 JSON</button>
                 <button class="btn btn-ghost" id="btnOpenImportTpl">导入模板 JSON</button>
               </div>
+            </div>
+
+            <div class="card">
+              <h3>多人 / 多机协同同步（零污染 main 分支）</h3>
+              <p class="sub" id="syncStatusLine">通过 Git 孤儿引用 <code>refs/ai-team/sync</code> 或局域网点对点 CRDT 无冲突合并 DAG 任务、接口契约与队友分支雷达。</p>
+              <div class="card-footer" style="justify-content:flex-start;flex-wrap:wrap">
+                <button class="btn btn-secondary btn-sm" id="btnGitSnapshot">生成 Git 孤儿快照</button>
+              </div>
+              <div class="inline-peer mt-sm">
+                <input type="text" id="peerUrlInput" placeholder="输入同事局域网地址，例如 http://192.168.1.25:8765" />
+                <button class="btn btn-primary btn-sm" id="btnSyncPeer">双向互同步</button>
+              </div>
+              <div id="peersList" class="stack-list mt-sm"></div>
             </div>
           </div>
 
@@ -505,8 +529,60 @@
         </div>
         <p class="sub mt-sm">将在该项目根目录创建 <code>.ai-team/team.json</code> 与岗位交接文档；动态运行态保存在本机共享目录，不污染 Git。</p>
         <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="btnInitDemo">⚡ 一键创建演示沙箱</button>
+          <div class="spacer"></div>
           <button type="button" class="btn btn-ghost" data-close="projectModal">取消</button>
           <button type="submit" class="btn btn-primary">初始化并接入</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Upsert Interface Contract -->
+  <div class="modal-backdrop hidden" id="contractModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>发布 / 更新接口契约</h3>
+        <button class="btn btn-icon" data-close="contractModal">✕</button>
+      </div>
+      <form id="contractForm" class="modal-body">
+        <div class="form-grid">
+          <label class="field">
+            <span>契约名称 *</span>
+            <input type="text" id="cName" required placeholder="例如：行情 5m Parquet 字段契约" />
+          </label>
+          <label class="field">
+            <span>版本号</span>
+            <input type="text" id="cVersion" value="v1.0" placeholder="v1.0 / v2.1" />
+          </label>
+          <label class="field">
+            <span>负责岗位 *</span>
+            <select id="cOwner" required></select>
+          </label>
+          <label class="field">
+            <span>状态</span>
+            <select id="cStatus">
+              <option value="agreed" selected>已定案 (agreed)</option>
+              <option value="draft">草案讨论中 (draft)</option>
+              <option value="deprecated">已废弃 (deprecated)</option>
+            </select>
+          </label>
+          <label class="field full">
+            <span>下游消费岗位（逗号分隔）</span>
+            <input type="text" id="cConsumers" placeholder="例如 kronos-lead, techq-lead, qa-verifier" />
+          </label>
+          <label class="field full">
+            <span>Schema / 文档路径（可选）</span>
+            <input type="text" id="cSchema" placeholder="例如 docs/contracts/market-5m.md" />
+          </label>
+          <label class="field full">
+            <span>核心约定摘要 *</span>
+            <textarea id="cSummary" rows="3" required placeholder="写清字段、单位、除权口径或幂等规则"></textarea>
+          </label>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close="contractModal">取消</button>
+          <button type="submit" class="btn btn-primary">保存契约</button>
         </div>
       </form>
     </div>

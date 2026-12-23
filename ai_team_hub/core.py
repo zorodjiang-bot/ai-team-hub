@@ -268,7 +268,9 @@ def load_registry() -> dict[str, Any]:
 
 
 def save_registry(reg: dict[str, Any]) -> None:
-    reg["hub_code_dir"] = Path(__file__).resolve().parent.as_posix()
+    pkg_dir = Path(__file__).resolve().parent
+    code_root = pkg_dir.parent if (pkg_dir.parent / "cli.py").is_file() else pkg_dir
+    reg["hub_code_dir"] = code_root.as_posix()
     reg["updated_at"] = utc_now()
     atomic_write_json(HUB_REGISTRY_PATH, reg)
 

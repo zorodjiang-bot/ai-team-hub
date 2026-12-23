@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only Git Worktree Radar for AI Team Hub.
-
-Concurrently inspects all git worktrees belonging to a repository:
-- current branch, HEAD short SHA, last commit subject & timestamp
-- dirty file counts (staged / unstaged / untracked)
-- ahead / behind commits relative to the default branch (main/master)
-- automatic role binding based on runtime worktree path or branch hint
-"""
+"""Read-only Git Worktree Radar for AI Team Hub."""
 
 from __future__ import annotations
 
@@ -15,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-import core
+from ai_team_hub import core
 
 
 def _git(cwd: Path, args: list[str], timeout: float = 3.0) -> tuple[int, str, str]:

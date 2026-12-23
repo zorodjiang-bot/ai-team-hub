@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """Compaction & session recovery lifecycle hooks + multi-client config generator for AI Team Hub.
 
-Designed to plug directly into Claude Code (`PreCompact` / `SessionStart`),
-Codex CLI (`.codex/hooks.json`), OpenCode plugins, or standalone CLI workflows
-so agents never suffer compaction amnesia.
+Silently exits cleanly (no-op) when invoked inside a folder without `.ai-team/team.json`,
+so mounting hooks globally in `~/.claude/settings.json` or `~/.codex/hooks.json` never
+interferes with non-Team-OS repositories.
 """
 
 from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
-import core
-import tasks as task_engine
+from ai_team_hub import core
+from ai_team_hub import tasks as task_engine
+from ai_team_hub import team_sync
 
 
 def _current_git_branch(cwd: Path) -> tuple[str, str]:
@@ -75,6 +77,9 @@ def handle_pre_compact(
     payload = payload or {}
     work_dir = Path(payload.get("cwd") or project_root).expanduser().resolve()
     canonical = core.resolve_canonical_root(work_dir)
+    if not core.team_config_path(canonical).is_file():
+        return {"ok": True, "skipped": True, "reason": "No .ai-team/team.json in this workspace"}
+
     cfg = core.load_team_config(canonical)
     pkey = cfg["project_key"]
     rid = infer_role_id(canonical, explicit_role=role_id, cwd=work_dir)
@@ -142,7 +147,7 @@ def handle_pre_compact(
             f"在途 {len(in_prog)} / 就绪 {len(ready)} / 未读信箱 {len(unread)}）"
         ),
     )
-    return {"ok": True, "checkpoint_path": cp_path.as_posix(), "checkpoint": checkpoint}
+    return {"ok": True, "skipped": False, "checkpoint_path": cp_path.as_posix(), "checkpoint": checkpoint}
 
 
 def handle_session_start(
@@ -152,17 +157,20 @@ def handle_session_start(
     source: str = "",
     payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Emit a concise (<=28 line) recovery block to prevent compaction amnesia."""
+    """Emit a concise (<=25 line) recovery block to prevent compaction amnesia."""
     payload = payload or {}
     work_dir = Path(payload.get("cwd") or project_root).expanduser().resolve()
     canonical = core.resolve_canonical_root(work_dir)
+    if not core.team_config_path(canonical).is_file():
+        return {"ok": True, "skipped": True, "role_id": "", "recovery_text": ""}
+
     cfg = core.load_team_config(canonical)
     pkey = cfg["project_key"]
     rid = infer_role_id(canonical, explicit_role=role_id, cwd=work_dir)
     bundle = core.load_project_bundle(canonical)
     role_view = next((r for r in bundle["roles"] if r["role_id"] == rid), None)
     if role_view is None:
-        return {"ok": False, "role_id": rid, "recovery_text": ""}
+        return {"ok": True, "skipped": True, "role_id": rid, "recovery_text": ""}
 
     rt = role_view["runtime"]
     h = role_view["health"]
@@ -170,6 +178,7 @@ def handle_session_start(
     in_prog = [t for t in t_role if t["effective_status"] == "in_progress"][:4]
     ready = [t for t in t_role if t["effective_status"] == "ready"][:4]
     unread = core.load_inbox(pkey, rid, unread_only=True)[:3]
+    contracts = [c for c in team_sync.load_contracts(pkey) if c.get("status") == "agreed"][:3]
     branch, head_short = _current_git_branch(work_dir)
 
     lines = [
@@ -187,37 +196,41 @@ def handle_session_start(
         lines.append("Ready (Unblocked) Tasks: " + " | ".join(f"{t['id']} {t['title']}" for t in ready))
     if unread:
         lines.append("Unread Inbox: " + " | ".join(f"[{m['id']} from {m['from_role']}] {m['subject'] or m['body'][:50]}" for m in unread))
+    if contracts:
+        lines.append("Agreed Contracts: " + " | ".join(f"{c['id']} {c['name']} {c['version']}" for c in contracts))
     if source:
         lines.append(f"Trigger Source: {source}")
     lines.append("</team-os-recovery>")
     text = "\n".join(lines)
-    return {"ok": True, "role_id": rid, "health": h["level"], "recovery_text": text}
+    return {"ok": True, "skipped": False, "role_id": rid, "health": h["level"], "recovery_text": text}
 
 
-def render_client_configs(hub_dir: Path | None = None) -> dict[str, Any]:
-    """Generate ready-to-use MCP & Hooks configuration snippets for every major Coding Agent."""
-    hdir = (hub_dir or Path(__file__).resolve().parent).resolve()
-    mcp_script = (hdir / "mcp_server.py").as_posix()
-    cli_script = (hdir / "cli.py").as_posix()
+def render_client_configs(hub_dir: Path | None = None, *, python_exe: str | None = None) -> dict[str, Any]:
+    """Generate exact, spec-compliant MCP & Hooks configs for every major Coding Agent."""
+    pkg_dir = Path(__file__).resolve().parent
+    repo_root = (hub_dir or pkg_dir.parent).resolve()
+    mcp_script = (repo_root / "mcp_server.py") if (repo_root / "mcp_server.py").is_file() else (pkg_dir / "mcp_server.py")
+    cli_script = (repo_root / "cli.py") if (repo_root / "cli.py").is_file() else (pkg_dir / "cli.py")
+    py = Path(python_exe or sys.executable).as_posix()
 
     claude_mcp = {
         "mcpServers": {
             "ai-team-hub": {
-                "command": "python",
-                "args": [mcp_script],
+                "command": py,
+                "args": [mcp_script.as_posix()],
             }
         }
     }
     codex_toml = (
         "[mcp_servers.ai-team-hub]\n"
-        'command = "python"\n'
-        f'args = ["{mcp_script}"]\n'
+        f'command = "{py}"\n'
+        f'args = ["{mcp_script.as_posix()}"]\n'
     )
     opencode_json = {
         "mcp": {
             "ai-team-hub": {
                 "type": "local",
-                "command": ["python", mcp_script],
+                "command": [py, mcp_script.as_posix()],
                 "enabled": True,
             }
         }
@@ -226,11 +239,11 @@ def render_client_configs(hub_dir: Path | None = None) -> dict[str, Any]:
         "hooks": {
             "PreCompact": [
                 {
-                    "matcher": "*",
+                    "matcher": "auto|manual",
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f'python "{cli_script}" hook pre-compact --project .',
+                            "command": f'"{py}" "{cli_script.as_posix()}" hook pre-compact --project .',
                         }
                     ],
                 }
@@ -241,7 +254,7 @@ def render_client_configs(hub_dir: Path | None = None) -> dict[str, Any]:
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f'python "{cli_script}" hook session-start --project . --source compact',
+                            "command": f'"{py}" "{cli_script.as_posix()}" hook session-start --project . --source compact',
                         }
                     ],
                 }
@@ -255,7 +268,7 @@ def render_client_configs(hub_dir: Path | None = None) -> dict[str, Any]:
                     "hooks": [
                         {
                             "type": "command",
-                            "command": f'python "{cli_script}" hook session-start --project . --source codex',
+                            "command": f'"{py}" "{cli_script.as_posix()}" hook session-start --project . --source codex',
                         }
                     ]
                 }
@@ -263,12 +276,16 @@ def render_client_configs(hub_dir: Path | None = None) -> dict[str, Any]:
         }
     }
     return {
-        "mcp_script": mcp_script,
-        "cli_script": cli_script,
+        "python_exe": py,
+        "mcp_script": mcp_script.as_posix(),
+        "cli_script": cli_script.as_posix(),
         "claude_mcp_json": json.dumps(claude_mcp, ensure_ascii=False, indent=2),
-        "claude_cli_cmd": f'claude mcp add ai-team-hub -- python "{mcp_script}"',
+        "claude_cli_cmd": f'claude mcp add ai-team-hub -- "{py}" "{mcp_script.as_posix()}"',
         "codex_toml": codex_toml,
         "opencode_json": json.dumps(opencode_json, ensure_ascii=False, indent=2),
         "claude_hooks_json": json.dumps(claude_hooks, ensure_ascii=False, indent=2),
         "codex_hooks_json": json.dumps(codex_hooks, ensure_ascii=False, indent=2),
+        "claude_hooks_obj": claude_hooks,
+        "codex_hooks_obj": codex_hooks,
+        "opencode_obj": opencode_json,
     }
