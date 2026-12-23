@@ -249,6 +249,18 @@ def pending_actions_path(project_key: str) -> Path:
     return runtime_dir(project_key) / "pending_actions.json"
 
 
+def tasks_path(project_key: str) -> Path:
+    return runtime_dir(project_key) / "tasks.json"
+
+
+def inbox_dir(project_key: str) -> Path:
+    return runtime_dir(project_key) / "inbox"
+
+
+def checkpoints_dir(project_key: str) -> Path:
+    return runtime_dir(project_key) / "checkpoints"
+
+
 def load_registry() -> dict[str, Any]:
     if not HUB_REGISTRY_PATH.is_file():
         return {"version": 1, "projects": {}}
@@ -1065,3 +1077,180 @@ def delete_role(project_root: str | Path, role_id: str) -> bool:
         return False
     save_team_config(canonical, cfg)
     return True
+
+
+def _render_inbox_markdown(role_id: str, messages: list[dict[str, Any]]) -> str:
+    unread = [m for m in messages if not m.get("acked")]
+    lines = [
+        f"# Team OS Inbox · `{role_id}`",
+        "",
+        f"> 未读：{len(unread)} 条 ｜ 历史总计：{len(messages)} 条（自动生成，请勿手改 JSON 结构）",
+        "",
+    ]
+    if not messages:
+        lines.append("- 暂无消息。")
+        return "\n".join(lines) + "\n"
+    for m in reversed(messages[-30:]):
+        flag = "已确认" if m.get("acked") else "未读"
+        lines.append(f"## [{flag}] `{m['id']}` · {m.get('kind', 'note')} · {m.get('at', '')}")
+        lines.append(f"- **来自**：`{m.get('from_role', 'system')}`")
+        if m.get("subject"):
+            lines.append(f"- **主题**：{m['subject']}")
+        if m.get("evidence"):
+            lines.append(f"- **证据/路径**：`{m['evidence']}`")
+        lines.append(f"- **内容**：{m.get('body', '')}")
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def load_inbox(project_key: str, role_id: str, *, unread_only: bool = False) -> list[dict[str, Any]]:
+    p = inbox_dir(project_key) / f"{role_id}.json"
+    if not p.is_file():
+        return []
+    data = json.loads(p.read_text(encoding="utf-8"))
+    msgs = list(data.get("messages", []))
+    if unread_only:
+        msgs = [m for m in msgs if not m.get("acked")]
+    return msgs
+
+
+def send_inbox_message(
+    project_root: str | Path,
+    *,
+    to_role: str,
+    from_role: str = "system",
+    subject: str = "",
+    body: str = "",
+    kind: str = "consult",
+    evidence: str = "",
+) -> dict[str, Any]:
+    cfg = load_team_config(project_root)
+    pkey = cfg["project_key"]
+    rid = str(to_role).strip()
+    if not rid:
+        raise ValueError("to_role is required.")
+    msgs = load_inbox(pkey, rid, unread_only=False)
+    msg = {
+        "id": f"M-{uuid.uuid4().hex[:8]}",
+        "at": utc_now(),
+        "from_role": str(from_role or "system").strip(),
+        "to_role": rid,
+        "kind": str(kind or "consult").strip(),
+        "subject": str(subject or "").strip(),
+        "body": str(body or "").strip(),
+        "evidence": str(evidence or "").strip(),
+        "acked": False,
+        "acked_at": "",
+    }
+    msgs.append(msg)
+    p_json = inbox_dir(pkey) / f"{rid}.json"
+    p_md = inbox_dir(pkey) / f"{rid}.md"
+    atomic_write_json(p_json, {"version": 1, "role_id": rid, "messages": msgs, "updated_at": utc_now()})
+    atomic_write_text(p_md, _render_inbox_markdown(rid, msgs))
+    append_event(
+        pkey,
+        kind="inbox",
+        source=msg["from_role"],
+        target=rid,
+        summary=f"信箱通知：{msg['subject'] or msg['body'][:60]}",
+    )
+    return msg
+
+
+def ack_inbox_message(project_root: str | Path, *, role_id: str, message_id: str) -> dict[str, Any]:
+    cfg = load_team_config(project_root)
+    pkey = cfg["project_key"]
+    msgs = load_inbox(pkey, role_id, unread_only=False)
+    found = None
+    for m in msgs:
+        if m.get("id") == message_id:
+            m["acked"] = True
+            m["acked_at"] = utc_now()
+            found = m
+            break
+    if found is None:
+        raise KeyError(f"Inbox message not found: {message_id}")
+    p_json = inbox_dir(pkey) / f"{role_id}.json"
+    p_md = inbox_dir(pkey) / f"{role_id}.md"
+    atomic_write_json(p_json, {"version": 1, "role_id": role_id, "messages": msgs, "updated_at": utc_now()})
+    atomic_write_text(p_md, _render_inbox_markdown(role_id, msgs))
+    return found
+
+
+def list_all_inboxes(project_key: str, *, unread_only: bool = False) -> list[dict[str, Any]]:
+    idir = inbox_dir(project_key)
+    if not idir.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for f in sorted(idir.glob("*.json")):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+            for m in data.get("messages", []):
+                if unread_only and m.get("acked"):
+                    continue
+                out.append(m)
+        except Exception:
+            continue
+    out.sort(key=lambda x: x.get("at", ""), reverse=True)
+    return out
+
+
+def export_team_template(project_root: str | Path) -> dict[str, Any]:
+    """Export a portable, zero-machine-path team blueprint for sharing with colleagues."""
+    cfg = load_team_config(project_root)
+    return {
+        "schema": "ai-team-hub.template.v1",
+        "exported_at": utc_now(),
+        "name": cfg.get("project_name", "Custom Team"),
+        "triage": copy.deepcopy(cfg.get("triage", {})),
+        "communication": copy.deepcopy(cfg.get("communication", {})),
+        "roles": [normalize_role(r) for r in cfg.get("roles", [])],
+    }
+
+
+def import_team_template(
+    project_root: str | Path,
+    template_data: dict[str, Any],
+    *,
+    mode: str = "merge",
+) -> dict[str, Any]:
+    """Import a portable team blueprint into a project (`merge` or `replace`)."""
+    if mode not in ("merge", "replace"):
+        raise ValueError("mode must be 'merge' or 'replace'.")
+    raw_roles = template_data.get("roles")
+    if not isinstance(raw_roles, list) or not raw_roles:
+        raise ValueError("Template must include a non-empty 'roles' list.")
+    canonical = resolve_canonical_root(project_root)
+    cfg = load_team_config(canonical)
+    incoming = [normalize_role(r) for r in raw_roles]
+
+    if mode == "replace":
+        cfg["roles"] = incoming
+    else:
+        existing_map = {r["role_id"]: i for i, r in enumerate(cfg.get("roles", []))}
+        roles = list(cfg.get("roles", []))
+        for r in incoming:
+            if r["role_id"] in existing_map:
+                roles[existing_map[r["role_id"]]] = r
+            else:
+                roles.append(r)
+        cfg["roles"] = roles
+
+    if isinstance(template_data.get("triage"), dict):
+        cfg.setdefault("triage", {}).update(template_data["triage"])
+    if isinstance(template_data.get("communication"), dict):
+        cfg.setdefault("communication", {}).update(template_data["communication"])
+
+    save_team_config(canonical, cfg)
+    for role in cfg["roles"]:
+        doc_p = role_doc_path(canonical, role["role_id"])
+        if not doc_p.is_file():
+            atomic_write_text(doc_p, render_default_role_doc(cfg["project_name"], role))
+    append_event(
+        cfg["project_key"],
+        kind="config",
+        source="template",
+        target="team",
+        summary=f"导入团队模板（模式：{mode}，岗位数：{len(incoming)}）",
+    )
+    return load_project_bundle(canonical)
