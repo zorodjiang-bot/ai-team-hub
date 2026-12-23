@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI Team Hub · 跨项目多角色协作台</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span class="brand-name">AI Team Hub</span>
+          <span class="brand-tag">Team OS</span>
+        </div>
+        <div class="project-picker">
+          <select id="projectSelect" aria-label="选择项目"></select>
+          <button class="btn btn-ghost btn-sm" id="btnNewProject">+ 接入项目</button>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <button class="btn btn-ghost btn-sm" id="btnCopySyncCmd" title="复制口令发给总监线程执行待办队列">
+          复制同步口令 <span class="badge badge-amber hidden" id="pendingBadge">0</span>
+        </button>
+        <button class="btn btn-ghost btn-sm" id="btnSyncAgents" title="把全局铁律与共享 Skill 一键同步到 Antigravity / Codex / OpenCode / Claude">
+          四端同步
+        </button>
+        <button class="btn btn-icon" id="btnTheme" title="切换深浅色">◐</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="kpi-strip" id="kpiStrip"></section>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="roles">岗位编制</button>
+        <button class="tab" data-tab="triage">前台分诊与规则</button>
+        <button class="tab" data-tab="activity">协作动态与队列</button>
+      </nav>
+
+      <!-- Tab 1: Roles -->
+      <section class="tab-panel active" id="panel-roles">
+        <div class="section-head">
+          <div>
+            <h2>固定岗位 <span class="muted" id="permCount"></span></h2>
+            <p class="sub">长期常驻，上下文达到阈值后自动压缩交接并换代（G1 → G2 → G3），旧代自动归档折叠。</p>
+          </div>
+          <div class="section-actions">
+            <button class="btn btn-primary" id="btnAddPermanent">+ 新增固定岗位</button>
+            <button class="btn btn-secondary" id="btnAddEphemeral">+ 新增流动岗位</button>
+          </div>
+        </div>
+        <div class="role-grid" id="permanentGrid"></div>
+
+        <div class="section-head mt-lg">
+          <div>
+            <h2>流动岗位 <span class="muted" id="ephCount"></span></h2>
+            <p class="sub">按专题或阶段临时拉起，交付完成后一键归档退场，不长期占常驻位。</p>
+          </div>
+        </div>
+        <div class="role-grid" id="ephemeralGrid"></div>
+      </section>
+
+      <!-- Tab 2: Triage & Rules -->
+      <section class="tab-panel" id="panel-triage">
+        <div class="two-col">
+          <div class="card">
+            <h3>前台分诊模式（新对话自动派单）</h3>
+            <p class="sub">任意新建对话只要处于已接入项目中，就会按以下规则自动识别并分诊需求。</p>
+            <div class="mode-cards" id="triageModeCards">
+              <label class="mode-card" data-mode="auto_forward">
+                <input type="radio" name="triageMode" value="auto_forward" />
+                <div>
+                  <strong>A 模式 · 自动转发（推荐）</strong>
+                  <p>命中负责人或跨模块需求时，直接转派并贴直达链接，同时自动归档空壳前台对话。</p>
+                </div>
+              </label>
+              <label class="mode-card" data-mode="confirm_before_forward">
+                <input type="radio" name="triageMode" value="confirm_before_forward" />
+                <div>
+                  <strong>B 模式 · 先确认再转发</strong>
+                  <p>先告知归属哪个岗位，等你回复确认后再执行转发。</p>
+                </div>
+              </label>
+            </div>
+
+            <div class="form-grid mt-md">
+              <label class="field">
+                <span>跨模块兜底岗位</span>
+                <select id="fallbackRoleSelect"></select>
+              </label>
+              <label class="field">
+                <span>L2 跨岗位点对点最多来回轮数</span>
+                <input type="number" id="l2MaxRounds" min="1" max="5" value="2" />
+              </label>
+              <label class="field full">
+                <span>逃生口令（逗号分隔，说出即原地回复不转派）</span>
+                <input type="text" id="escapePhrases" placeholder="别转, 原地聊, 就在这聊" />
+              </label>
+              <label class="check-field full">
+                <input type="checkbox" id="archiveTriageThread" checked />
+                <span>A 模式转发后自动归档（archive）临时前台对话</span>
+              </label>
+              <label class="check-field full">
+                <input type="checkbox" id="l3Approval" checked />
+                <span>L3 变更生产操作（合入 main / 推远端 / 改定时）必须经验收门禁与人工授权</span>
+              </label>
+            </div>
+            <div class="card-footer">
+              <button class="btn btn-primary" id="btnSaveRules">保存协作规则</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>实时分诊模拟器</h3>
+            <p class="sub">输入一句平时会发的语音或需求，当场验证新对话会把它派给谁。</p>
+            <textarea id="simInput" rows="4" placeholder="例如：把昨天漏掉的 5 分钟线补齐一下 / 帮我看看今天 V14 策略胜率为什么变了 / 别转，我随便问个概念"></textarea>
+            <div class="card-footer">
+              <button class="btn btn-secondary" id="btnSimulate">测试分诊路由</button>
+            </div>
+            <div id="simResult" class="sim-result hidden"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Activity & Queue -->
+      <section class="tab-panel" id="panel-activity">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head-row">
+              <div>
+                <h3>待执行队列（T3 线程动作）</h3>
+                <p class="sub">岗位属性保存即生效；涉及拉起/换班/归档线程的动作会汇总在此，发一句“同步团队变更”给总监即批量执行。</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btnCopySyncCmd2">复制同步口令</button>
+            </div>
+            <div id="pendingList" class="stack-list"></div>
+          </div>
+
+          <div class="card">
+            <h3>协作动态时间轴</h3>
+            <p class="sub">记录前台分诊、配置变更、L2 跨组协查与换班归档流水。</p>
+            <div id="eventsList" class="stack-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal: Role Add/Edit -->
+  <div class="modal-backdrop hidden" id="roleModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="roleModalTitle">新增岗位</h3>
+        <button class="btn btn-icon" data-close="roleModal">✕</button>
+      </div>
+      <form id="roleForm" class="modal-body">
+        <div class="form-grid">
+          <label class="field">
+            <span>岗位 ID（英文短标识）*</span>
+            <input type="text" id="fRoleId" required placeholder="例如 data-lead / ui-sprint" />
+          </label>
+          <label class="field">
+            <span>短标签（显示在方括号内）*</span>
+            <input type="text" id="fShortTag" required placeholder="例如 数据 / 顶会 / 前端" />
+          </label>
+          <label class="field">
+            <span>对话短名称（不含 G 代次）*</span>
+            <input type="text" id="fDisplayName" required placeholder="例如 [数据] 数据与调度" />
+          </label>
+          <label class="field">
+            <span>编制类型</span>
+            <select id="fTenure">
+              <option value="permanent">固定岗位（长期常驻 · 满阈值换代）</option>
+              <option value="ephemeral">流动岗位（专题交付 · 完工归档）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>岗位类型（自动匹配默认人设）</span>
+            <select id="fCategory"></select>
+          </label>
+          <label class="field">
+            <span>工作区隔离策略</span>
+            <select id="fWorkspace">
+              <option value="worktree">独立工作树 (worktree，推荐防冲突)</option>
+              <option value="main_readonly">主仓只读 / 总控协调 (main_readonly)</option>
+              <option value="main_shared">主仓直接读写 (main_shared)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>推荐分支前缀 / 提示</span>
+            <input type="text" id="fBranchHint" placeholder="例如 exp/kronos- 或 main" />
+          </label>
+          <label class="field">
+            <span>偏好模型</span>
+            <select id="fModelPreset"></select>
+          </label>
+          <label class="field">
+            <span>上下文档位（自动匹配科学换班线）</span>
+            <select id="fContextTier">
+              <option value="auto">自动按模型窗口匹配（推荐）</option>
+              <option value="large_1m">400K–1M 大窗口档（黄 1500 / 红 2400 条）</option>
+              <option value="standard_200k">200K 标准窗口档（黄 800 / 红 1400 条）</option>
+            </select>
+          </label>
+          <label class="field full">
+            <span>核心职责与定位（一句话说清管什么、不管什么）</span>
+            <textarea id="fMission" rows="2" placeholder="说明本岗位核心职责和边界"></textarea>
+          </label>
+          <label class="field full hidden" id="deliverableWrap">
+            <span>流动岗交付目标（完成后触发退场归档）</span>
+            <input type="text" id="fDeliverable" placeholder="例如：完成作战台三期改造并验收合入 main" />
+          </label>
+          <label class="field full">
+            <span>负责目录白名单（逗号分隔）</span>
+            <input type="text" id="fOwnedPaths" placeholder="例如 data/, scripts/, config/history_plan.yaml" />
+          </label>
+          <label class="field full">
+            <span>前台自动分诊关键词（逗号分隔）</span>
+            <input type="text" id="fKeywords" placeholder="例如 补数, 回填, 5分钟, 龙虎榜, 定时任务" />
+          </label>
+          <label class="field">
+            <span>交互密度 · 主指标（黄灯 / 红灯条目）</span>
+            <div class="inline-pair">
+              <input type="number" id="fWarnItems" min="200" value="1500" />
+              <input type="number" id="fMaxItems" min="400" value="2400" />
+            </div>
+          </label>
+          <label class="field">
+            <span>对话轮数 · 兜底辅指标（黄灯 / 红灯）</span>
+            <div class="inline-pair">
+              <input type="number" id="fWarnRuns" min="5" value="35" />
+              <input type="number" id="fMaxRuns" min="10" value="50" />
+            </div>
+          </label>
+          <label class="field">
+            <span>换班触发策略</span>
+            <select id="fHandoffMode">
+              <option value="ask">达阈值先提示，确认后换班</option>
+              <option value="auto_milestone">阶段里程碑完成自动换班</option>
+              <option value="never">不续代（流动岗完工即退场）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>旧代对话处置方式</span>
+            <select id="fRetireAction">
+              <option value="archive">归档折叠隐藏 (archive，推荐)</option>
+              <option value="settle">移入已结案区 (settle)</option>
+            </select>
+          </label>
+          <label class="check-field">
+            <input type="checkbox" id="fPinned" />
+            <span>在 T3 侧边栏置顶 (pin)</span>
+          </label>
+          <label class="check-field">
+            <input type="checkbox" id="fCanMerge" />
+            <span>允许在门禁通过后执行合入 main</span>
+          </label>
+          <label class="check-field">
+            <input type="checkbox" id="fAutoTriage" checked />
+            <span>参与前台 A 模式自动分诊</span>
+          </label>
+          <label class="check-field" id="queueLaunchWrap">
+            <input type="checkbox" id="fQueueLaunch" checked />
+            <span>保存后入队通知总监立即拉起上岗</span>
+          </label>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-danger hidden" id="btnDeleteRole">删除岗位</button>
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-ghost" data-close="roleModal">取消</button>
+          <button type="submit" class="btn btn-primary">保存岗位</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Role Memory Doc & Archive -->
+  <div class="modal-backdrop hidden" id="docModal">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <h3 id="docModalTitle">交接与上下文记忆</h3>
+          <p class="sub mono" id="docModalPath"></p>
+        </div>
+        <button class="btn btn-icon" data-close="docModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <textarea id="docEditor" class="code-editor" rows="18"></textarea>
+        <div id="archiveHistoryWrap" class="archive-box hidden">
+          <h4>历代已归档对话（只读底账）</h4>
+          <div id="archiveHistoryList"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close="docModal">关闭</button>
+        <button type="button" class="btn btn-primary" id="btnSaveDoc">保存记忆文档</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Init / Register Project -->
+  <div class="modal-backdrop hidden" id="projectModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>接入 / 初始化新项目</h3>
+        <button class="btn btn-icon" data-close="projectModal">✕</button>
+      </div>
+      <form id="projectForm" class="modal-body">
+        <div class="form-grid">
+          <label class="field full">
+            <span>项目根目录绝对路径 *</span>
+            <input type="text" id="pRoot" required placeholder="例如 E:\AIProject\games\fate-editor" />
+          </label>
+          <label class="field">
+            <span>项目显示名称</span>
+            <input type="text" id="pName" placeholder="留空自动使用目录名" />
+          </label>
+          <label class="field">
+            <span>团队初始模板</span>
+            <select id="pTemplate"></select>
+          </label>
+        </div>
+        <p class="sub mt-sm">将在该项目根目录创建 <code>.ai-team/team.json</code> 与岗位交接文档；动态运行态保存在本机共享目录，不污染 Git。</p>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close="projectModal">取消</button>
+          <button type="submit" class="btn btn-primary">初始化并接入</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
