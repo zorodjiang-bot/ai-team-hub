@@ -131,7 +131,9 @@ def install(*, home: Path | None = None, with_rules: bool = True, dry_run: bool 
         print(f"\n=== 3. Registered hub path in {user_home / '.ai-team-hub' / 'hub.json'} ===")
 
     print("\nOK: AI Team Hub installation complete.")
-    print("Next step: run `python cli.py serve` (or start-team-hub.cmd / start-team-hub.sh) to open http://127.0.0.1:8765")
+    print("Next steps:")
+    print("  1) Open Web Cockpit: python cli.py serve (or start-team-hub.cmd / start-team-hub.sh) -> http://127.0.0.1:8765")
+    print("  2) Print MCP & Compaction Hooks configs for Claude Code / Codex / OpenCode: python cli.py configs")
     return 0
 
 

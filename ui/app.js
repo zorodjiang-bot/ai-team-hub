@@ -4,6 +4,8 @@ const state = {
   bundle: null,
   editingRoleId: null,
   docRoleId: null,
+  activeCfgTab: "claude_cli_cmd",
+  taskRoleFilter: "",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -13,7 +15,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => el.classList.add("hidden"), 2600);
+  showToast._t = setTimeout(() => el.classList.add("hidden"), 3000);
 }
 
 async function api(url, opts = {}) {
@@ -81,13 +83,16 @@ function renderAll() {
   if (!state.bundle) return;
   renderKpis();
   renderRoleGrids();
+  renderWorktreeRadar();
+  renderDagBoard();
   renderTriagePanel();
+  renderConfigSnippet();
   renderActivityPanel();
 }
 
 function renderKpis() {
   const s = state.bundle.summary;
-  const modeLabel = state.bundle.config.triage?.mode === "auto_forward" ? "A · 自动转发" : "B · 确认后转";
+  const ts = state.bundle.task_summary || {};
   const badge = $("pendingBadge");
   if (s.pending_action_count > 0) {
     badge.textContent = s.pending_action_count;
@@ -95,6 +100,21 @@ function renderKpis() {
   } else {
     badge.classList.add("hidden");
   }
+  const rtBadge = $("readyTaskBadge");
+  if ((ts.ready || 0) > 0) {
+    rtBadge.textContent = ts.ready;
+    rtBadge.classList.remove("hidden");
+  } else {
+    rtBadge.classList.add("hidden");
+  }
+  const inBadge = $("unreadInboxBadge");
+  if ((s.unread_inbox_count || 0) > 0) {
+    inBadge.textContent = s.unread_inbox_count;
+    inBadge.classList.remove("hidden");
+  } else {
+    inBadge.classList.add("hidden");
+  }
+
   $("kpiStrip").innerHTML = `
     <div class="kpi-card">
       <div class="kpi-label">在岗 / 总编制</div>
@@ -104,17 +124,38 @@ function renderKpis() {
     <div class="kpi-card">
       <div class="kpi-label">上下文换班提醒</div>
       <div class="kpi-val" style="color:${s.handoff_alert_count ? "var(--amber)" : "var(--green)"}">${s.handoff_alert_count}</div>
-      <div class="kpi-sub">${s.handoff_alert_count ? "有岗位触达黄/红灯阈值" : "全员上下文健康"}</div>
+      <div class="kpi-sub">${s.handoff_alert_count ? "四维检测有岗位达预警线" : "全员上下文健康"}</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">前台分诊模式</div>
-      <div class="kpi-val" style="font-size:18px;margin-top:9px">${modeLabel}</div>
-      <div class="kpi-sub">${state.bundle.config.triage?.archive_triage_thread ? "转发后自动归档前台" : "保留前台对话"}</div>
+      <div class="kpi-label">DAG 任务进度</div>
+      <div class="kpi-val">${ts.ready || 0} <span class="muted">就绪 / ${ts.blocked || 0} 阻塞</span></div>
+      <div class="kpi-sub">进行中 ${ts.in_progress || 0} · 已完工 ${ts.done || 0}</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">待总监同步动作</div>
-      <div class="kpi-val" style="color:${s.pending_action_count ? "var(--amber)" : "var(--text)"}">${s.pending_action_count}</div>
-      <div class="kpi-sub">配置修改实时生效，线程动作入队同步</div>
+      <div class="kpi-label">Git Worktree 雷达</div>
+      <div class="kpi-val">${s.worktree_count || 0} <span class="muted">工作树</span></div>
+      <div class="kpi-sub">${s.dirty_worktree_count ? `${s.dirty_worktree_count} 个存在未提交改动` : "全部工作区干净"}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">队列 / 未读信箱</div>
+      <div class="kpi-val" style="color:${(s.pending_action_count + (s.unread_inbox_count || 0)) ? "var(--amber)" : "var(--text)"}">${s.pending_action_count} <span class="muted">/ ${s.unread_inbox_count || 0}</span></div>
+      <div class="kpi-sub">待总监同步 · 跨岗通知</div>
+    </div>
+  `;
+}
+
+function renderWorktreeChip(wt) {
+  if (!wt) return "";
+  const dirtyTag = wt.dirty_count > 0
+    ? `<span class="wt-badge wt-dirty">● ${wt.dirty_count} 脏文件</span>`
+    : `<span class="wt-badge wt-clean">✓ 干净</span>`;
+  const divTag = (wt.ahead_main > 0 || wt.behind_main > 0)
+    ? `<span class="wt-badge ${wt.behind_main > 0 ? "wt-behind" : "wt-ahead"}">↑${wt.ahead_main} ↓${wt.behind_main} main</span>`
+    : (wt.is_main ? `<span class="wt-badge wt-main">主仓</span>` : `<span class="wt-badge wt-clean">与 main 对齐</span>`);
+  return `
+    <div class="wt-strip">
+      <span class="mono wt-branch">🌿 ${escapeHtml(wt.branch)} <span class="muted">@${escapeHtml(wt.head_short)}</span></span>
+      <div class="wt-badges">${dirtyTag}${divTag}</div>
     </div>
   `;
 }
@@ -148,6 +189,7 @@ function renderRoleCard(r) {
       </div>
 
       <p class="role-mission">${escapeHtml(r.mission)}</p>
+      ${renderWorktreeChip(r.worktree_status)}
       ${reasons ? `<div class="reason-strip reason-${h.level}"><strong>换班信号：</strong>${escapeHtml(reasons)}</div>` : ""}
       ${r.deliverable_goal ? `<div class="role-summary"><strong>阶段目标：</strong>${escapeHtml(r.deliverable_goal)}</div>` : ""}
       ${rt.summary ? `<div class="role-summary"><strong>当前状态：</strong>${escapeHtml(rt.summary)}</div>` : ""}
@@ -166,7 +208,6 @@ function renderRoleCard(r) {
       <div class="meta-tags">
         <span class="meta-chip">${escapeHtml(r.model_binding.provider)} · ${escapeHtml(r.model_binding.model)}</span>
         <span class="meta-chip">${escapeHtml(r.workspace_mode)}</span>
-        ${rt.branch ? `<span class="meta-chip mono">${escapeHtml(rt.branch)}</span>` : ""}
       </div>
       ${kws ? `<div class="sub">分诊词：${escapeHtml(kws)}</div>` : ""}
 
@@ -195,7 +236,126 @@ function renderRoleGrids() {
     : `<div class="empty">暂无固定岗位，点击右上角新增。</div>`;
   $("ephemeralGrid").innerHTML = eph.length
     ? eph.map(renderRoleCard).join("")
-    : `<div class="empty">当前没有进行中的流动岗位。遇到临时专题（如前端改版、专项调研）时随时拉起，做完一键退场归档。</div>`;
+    : `<div class="empty">当前没有进行中的流动岗位。遇到临时专题时随时拉起，做完一键退场归档。</div>`;
+}
+
+function renderWorktreeRadar() {
+  const radar = state.bundle.worktree_radar;
+  const wrap = $("worktreeList");
+  if (!radar || !radar.is_git) {
+    $("wtSummaryLine").textContent = "当前项目不是 Git 仓库，未启用 Worktree 雷达。";
+    wrap.innerHTML = `<div class="empty">非 Git 仓库</div>`;
+    return;
+  }
+  const wts = radar.worktrees || [];
+  $("wtSummaryLine").textContent = `默认主线：${radar.default_branch || "HEAD"} · 共 ${wts.length} 个工作树（${radar.summary.dirty_worktrees} 个含未提交改动，${radar.summary.behind_main_worktrees} 个落后主线）`;
+  wrap.innerHTML = `
+    <table class="wt-table">
+      <thead>
+        <tr>
+          <th>分支 / HEAD</th>
+          <th>关联岗位</th>
+          <th>工作区状态</th>
+          <th>主线偏移</th>
+          <th>最新提交</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${wts
+          .map((w) => {
+            const rolesTxt = (w.matched_roles || []).map((m) => m.display_name).join("、") || "未绑定（独立实验）";
+            const dirtyHtml = w.dirty_count > 0
+              ? `<span class="wt-badge wt-dirty">● ${w.dirty_count}（暂存${w.staged_count}/改${w.unstaged_count}/新${w.untracked_count}）</span>`
+              : `<span class="wt-badge wt-clean">✓ 干净</span>`;
+            const divHtml = w.is_main
+              ? `<span class="wt-badge wt-main">主工作树</span>`
+              : `<span class="wt-badge ${w.behind_main > 0 ? "wt-behind" : "wt-ahead"}">↑${w.ahead_main} / ↓${w.behind_main}</span>`;
+            return `
+              <tr>
+                <td><div class="mono"><strong>${escapeHtml(w.branch || "(detached)")}</strong> <span class="muted">${escapeHtml(w.head_short)}</span></div><div class="muted mono" style="font-size:11px">${escapeHtml(w.path)}</div></td>
+                <td>${escapeHtml(rolesTxt)}</td>
+                <td>${dirtyHtml}</td>
+                <td>${divHtml}</td>
+                <td class="muted">${escapeHtml(w.last_commit_subject || w.error || "-")}</td>
+              </tr>
+            `;
+          })
+          .join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+function renderDagBoard() {
+  const filterSel = $("taskRoleFilter");
+  const curVal = state.taskRoleFilter;
+  filterSel.innerHTML = `<option value="">全部岗位</option>`;
+  (state.bundle.roles || []).forEach((r) => {
+    const opt = document.createElement("option");
+    opt.value = r.role_id;
+    opt.textContent = r.display_name;
+    filterSel.appendChild(opt);
+  });
+  filterSel.value = curVal;
+
+  const roleMap = Object.fromEntries((state.bundle.roles || []).map((r) => [r.role_id, r.display_name]));
+  const allTasks = (state.bundle.tasks || []).filter((t) => !curVal || t.owner_role === curVal);
+  const cols = [
+    { key: "in_progress", title: "进行中", cls: "col-prog" },
+    { key: "ready", title: "就绪可认领 (Ready)", cls: "col-ready" },
+    { key: "blocked", title: "等待上游 (Blocked)", cls: "col-blocked" },
+    { key: "done", title: "已完工", cls: "col-done" },
+  ];
+
+  $("dagBoard").innerHTML = cols
+    .map((c) => {
+      const items = allTasks.filter((t) => t.effective_status === c.key);
+      return `
+        <div class="dag-col ${c.cls}">
+          <div class="dag-col-head">
+            <span>${c.title}</span>
+            <span class="badge badge-muted">${items.length}</span>
+          </div>
+          <div class="dag-col-body">
+            ${
+              items.length
+                ? items
+                    .map((t) => {
+                      const blockers = (t.unmet_blockers || [])
+                        .map((b) => `<span class="dep-chip">等 ${escapeHtml(b.id)} (${escapeHtml(roleMap[b.owner_role] || b.owner_role)})</span>`)
+                        .join("");
+                      const unlocks = (t.blocks || []).length
+                        ? `<div class="muted" style="font-size:11.5px">完工后解锁：${escapeHtml(t.blocks.join(", "))}</div>`
+                        : "";
+                      return `
+                        <div class="task-card">
+                          <div class="task-top">
+                            <span class="mono task-id">${escapeHtml(t.id)}</span>
+                            <span class="prio prio-${escapeHtml(t.priority)}">${escapeHtml(t.priority)}</span>
+                            <span class="meta-chip">${escapeHtml(roleMap[t.owner_role] || t.owner_role)}</span>
+                          </div>
+                          <div class="task-title">${escapeHtml(t.title)}</div>
+                          ${t.description ? `<div class="task-desc">${escapeHtml(t.description)}</div>` : ""}
+                          ${blockers ? `<div class="dep-row">${blockers}</div>` : ""}
+                          ${unlocks}
+                          ${t.evidence ? `<div class="muted mono" style="font-size:11px">证据：${escapeHtml(t.evidence)}</div>` : ""}
+                          <div class="task-actions">
+                            ${c.key === "ready" ? `<button class="btn btn-secondary btn-xs" data-tact="claim" data-tid="${escapeHtml(t.id)}">认领开工</button>` : ""}
+                            ${c.key === "in_progress" || c.key === "ready" ? `<button class="btn btn-primary btn-xs" data-tact="complete" data-tid="${escapeHtml(t.id)}">标记完工</button>` : ""}
+                            ${c.key === "done" ? `<button class="btn btn-ghost btn-xs" data-tact="reopen" data-tid="${escapeHtml(t.id)}">重新打开</button>` : ""}
+                            <button class="btn btn-ghost btn-xs" data-tact="delete" data-tid="${escapeHtml(t.id)}">删除</button>
+                          </div>
+                        </div>
+                      `;
+                    })
+                    .join("")
+                : `<div class="empty-sm">暂无任务</div>`
+            }
+          </div>
+        </div>
+      `;
+    })
+    .join("");
 }
 
 function renderTriagePanel() {
@@ -225,6 +385,11 @@ function renderTriagePanel() {
   $("l3Approval").checked = comm.l3_requires_user_approval !== false;
 }
 
+function renderConfigSnippet() {
+  const cfgs = state.bundle?.client_configs || state.hub?.client_configs || {};
+  $("cfgCodeBox").textContent = cfgs[state.activeCfgTab] || "";
+}
+
 function renderActivityPanel() {
   const pending = state.bundle.pending_actions || [];
   const open = pending.filter((a) => a.status === "pending");
@@ -244,6 +409,34 @@ function renderActivityPanel() {
           <button class="btn btn-ghost btn-xs" data-pa="done" data-aid="${escapeHtml(a.id)}">标已完成</button>
           <button class="btn btn-ghost btn-xs" data-pa="cancelled" data-aid="${escapeHtml(a.id)}">取消</button>
         </div>
+      </div>
+    `
+      )
+      .join("");
+  }
+
+  const msgs = state.bundle.inboxes || [];
+  const il = $("inboxList");
+  if (!msgs.length) {
+    il.innerHTML = `<div class="empty">暂无跨岗位信箱消息。上游任务完工或 CLI 协查会自动投递到这里。</div>`;
+  } else {
+    il.innerHTML = msgs
+      .map(
+        (m) => `
+      <div class="list-item ${m.acked ? "muted" : ""}">
+        <div>
+          <div class="list-item-title">
+            ${m.acked ? "[已读]" : "<span class='dot dot-yellow'></span>"} ${escapeHtml(m.subject || m.kind)}
+            <span class="mono">(${escapeHtml(m.from_role)} → ${escapeHtml(m.to_role)})</span>
+          </div>
+          <div class="list-item-meta">${escapeHtml(m.body)}</div>
+          <div class="list-item-meta mono">${escapeHtml(m.id)} · ${escapeHtml(m.at)}${m.evidence ? ` · 证据: ${escapeHtml(m.evidence)}` : ""}</div>
+        </div>
+        ${
+          !m.acked
+            ? `<button class="btn btn-ghost btn-xs" data-ack-role="${escapeHtml(m.to_role)}" data-ack-id="${escapeHtml(m.id)}">标已读</button>`
+            : ""
+        }
       </div>
     `
       )
@@ -367,6 +560,17 @@ function toggleDeliverableField() {
   $("deliverableWrap").classList.toggle("hidden", !isEph);
 }
 
+function populateRoleSelect(selectId) {
+  const sel = $(selectId);
+  sel.innerHTML = "";
+  (state.bundle?.roles || []).forEach((r) => {
+    const opt = document.createElement("option");
+    opt.value = r.role_id;
+    opt.textContent = `${r.display_name} (${r.role_id})`;
+    sel.appendChild(opt);
+  });
+}
+
 async function openDocModal(roleId) {
   state.docRoleId = roleId;
   const role = state.bundle.roles.find((r) => r.role_id === roleId);
@@ -393,14 +597,12 @@ async function openDocModal(roleId) {
   $("docModal").classList.remove("hidden");
 }
 
-async function copySyncCommand() {
-  if (!state.bundle) return;
-  const cmd = `同步团队变更（项目：${state.bundle.project_name}，路径：${state.bundle.project_root}）`;
+async function copyText(txt, toastMsg) {
   try {
-    await navigator.clipboard.writeText(cmd);
-    showToast("已复制同步口令，直接发给置顶的 [总监] 对话即可执行队列");
+    await navigator.clipboard.writeText(txt);
+    showToast(toastMsg);
   } catch {
-    prompt("复制下面这句发给 [总监] 对话：", cmd);
+    prompt("复制以下内容：", txt);
   }
 }
 
@@ -416,6 +618,13 @@ function bindEvents() {
 
   $("projectSelect").addEventListener("change", (e) => {
     if (e.target.value) loadProject(e.target.value);
+  });
+
+  $("btnRefresh").addEventListener("click", async () => {
+    if (state.currentKey) {
+      await loadProject(state.currentKey);
+      showToast("已刷新最新状态、任务图与 Git Worktree 雷达");
+    }
   });
 
   $("btnTheme").addEventListener("click", () => {
@@ -446,6 +655,113 @@ function bindEvents() {
     if ($("fContextTier").value === "auto") applyTierDefaults();
   });
 
+  $("taskRoleFilter").addEventListener("change", (e) => {
+    state.taskRoleFilter = e.target.value;
+    renderDagBoard();
+  });
+
+  $("btnAddTask").addEventListener("click", () => {
+    populateRoleSelect("tOwner");
+    $("tTitle").value = "";
+    $("tBlockedBy").value = "";
+    $("tDesc").value = "";
+    $("taskModal").classList.remove("hidden");
+  });
+
+  $("taskForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api(`/api/projects/${encodeURIComponent(state.currentKey)}/tasks`, {
+        method: "POST",
+        body: JSON.stringify({
+          title: $("tTitle").value.trim(),
+          owner_role: $("tOwner").value,
+          priority: $("tPriority").value,
+          blocked_by: $("tBlockedBy").value.trim(),
+          description: $("tDesc").value.trim(),
+        }),
+      });
+      $("taskModal").classList.add("hidden");
+      showToast("跨岗位依赖任务已创建");
+      await loadProject(state.currentKey);
+    } catch (err) {
+      showToast(`创建失败：${err.message}`);
+    }
+  });
+
+  $("btnSendInbox").addEventListener("click", () => {
+    populateRoleSelect("inToRole");
+    $("inSubject").value = "";
+    $("inBody").value = "";
+    $("inEvidence").value = "";
+    $("inboxModal").classList.remove("hidden");
+  });
+
+  $("inboxForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api(`/api/projects/${encodeURIComponent(state.currentKey)}/inbox`, {
+        method: "POST",
+        body: JSON.stringify({
+          to_role: $("inToRole").value,
+          from_role: $("inFromRole").value.trim() || "boss",
+          subject: $("inSubject").value.trim(),
+          body: $("inBody").value.trim(),
+          evidence: $("inEvidence").value.trim(),
+        }),
+      });
+      $("inboxModal").classList.add("hidden");
+      showToast("已投递到目标岗位信箱");
+      await loadProject(state.currentKey);
+    } catch (err) {
+      showToast(`投递失败：${err.message}`);
+    }
+  });
+
+  $("btnExportTpl").addEventListener("click", async () => {
+    const tpl = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/template/export`);
+    const blob = new Blob([JSON.stringify(tpl, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${state.bundle.project_name || "team"}-template.json`;
+    a.click();
+    showToast("已导出纯静态团队模板（不含本机路径）");
+  });
+
+  $("btnOpenImportTpl").addEventListener("click", () => {
+    $("tplJsonInput").value = "";
+    $("importTplModal").classList.remove("hidden");
+  });
+
+  $("importTplForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const parsed = JSON.parse($("tplJsonInput").value);
+      await api(`/api/projects/${encodeURIComponent(state.currentKey)}/template/import`, {
+        method: "POST",
+        body: JSON.stringify({ template: parsed, mode: $("tplMode").value }),
+      });
+      $("importTplModal").classList.add("hidden");
+      showToast("团队模板导入成功");
+      await loadHub(state.currentKey);
+    } catch (err) {
+      showToast(`导入失败：${err.message}`);
+    }
+  });
+
+  $("cfgTabs").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cfg]");
+    if (!btn) return;
+    document.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.activeCfgTab = btn.dataset.cfg;
+    renderConfigSnippet();
+  });
+
+  $("btnCopyConfig").addEventListener("click", () => {
+    copyText($("cfgCodeBox").textContent, "已复制接入配置片段");
+  });
+
   document.querySelectorAll("[data-close]").forEach((btn) => {
     btn.addEventListener("click", () => $(btn.dataset.close).classList.add("hidden"));
   });
@@ -468,9 +784,50 @@ function bindEvents() {
           method: "POST",
           body: JSON.stringify({ ...map, role_id: rid }),
         });
-        showToast("已加入总监待执行队列，点顶部「复制同步口令」即可让总监执行");
+        showToast("已加入总监待执行队列");
         await loadProject(state.currentKey);
       }
+    }
+
+    const tbtn = e.target.closest("[data-tact]");
+    if (tbtn) {
+      const tact = tbtn.dataset.tact;
+      const tid = tbtn.dataset.tid;
+      try {
+        if (tact === "delete") {
+          if (!confirm(`确定删除任务 ${tid}？`)) return;
+          await api(`/api/projects/${encodeURIComponent(state.currentKey)}/tasks/${encodeURIComponent(tid)}`, { method: "DELETE" });
+          showToast(`已删除任务 ${tid}`);
+        } else {
+          let evidence = "";
+          if (tact === "complete") {
+            evidence = prompt(`标记 ${tid} 完工（可选填写 commit SHA 或验收证据）：`, "") ?? "";
+          }
+          const res = await api(
+            `/api/projects/${encodeURIComponent(state.currentKey)}/tasks/${encodeURIComponent(tid)}/transition`,
+            { method: "POST", body: JSON.stringify({ action: tact, evidence }) }
+          );
+          const unlocked = res.newly_unblocked || [];
+          if (unlocked.length) {
+            showToast(`已完工！自动解锁下游任务：${unlocked.map((u) => u.id).join(", ")} 并投递信箱通知`);
+          } else {
+            showToast(`任务 ${tid} 状态已更新 (${tact})`);
+          }
+        }
+        await loadProject(state.currentKey);
+      } catch (err) {
+        showToast(`操作失败：${err.message}`);
+      }
+    }
+
+    const ackBtn = e.target.closest("[data-ack-id]");
+    if (ackBtn) {
+      await api(
+        `/api/projects/${encodeURIComponent(state.currentKey)}/inbox/${encodeURIComponent(ackBtn.dataset.ackRole)}/${encodeURIComponent(ackBtn.dataset.ackId)}/ack`,
+        { method: "POST", body: "{}" }
+      );
+      showToast("已标记信箱消息为已读");
+      await loadProject(state.currentKey);
     }
 
     const paBtn = e.target.closest("[data-pa]");
@@ -635,13 +992,20 @@ function bindEvents() {
     }
   });
 
-  $("btnCopySyncCmd").addEventListener("click", copySyncCommand);
-  $("btnCopySyncCmd2").addEventListener("click", copySyncCommand);
+  const syncCmd = () => {
+    if (!state.bundle) return;
+    copyText(
+      `同步团队变更（项目：${state.bundle.project_name}，路径：${state.bundle.project_root}）`,
+      "已复制同步口令，直接发给置顶的 [总监] 对话即可执行队列"
+    );
+  };
+  $("btnCopySyncCmd").addEventListener("click", syncCmd);
+  $("btnCopySyncCmd2").addEventListener("click", syncCmd);
 
   $("btnSyncAgents").addEventListener("click", async () => {
     try {
       const res = await api("/api/sync-agents", { method: "POST", body: JSON.stringify({ check: false }) });
-      showToast(res.ok ? "四端全局规则与 13 项共享 Skill 同步完成" : "同步返回非零退出码");
+      showToast(res.ok ? "四端全局规则与共享 Skill 同步完成" : "同步返回非零退出码");
     } catch (err) {
       showToast(`同步失败：${err.message}`);
     }

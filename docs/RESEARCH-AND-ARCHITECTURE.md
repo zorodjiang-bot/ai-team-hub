@@ -1,0 +1,43 @@
+# AI Team Hub (Team OS) · 前沿生态调研与 v2 架构决策
+
+> 汇总自中英文开发者社区（GitHub、Hacker News、Reddit、Anthropic/OpenAI/MCP 官方规范、Linux.do、V2EX、掘金、知乎）在多 Agent 编程编排、Worktree 隔离、上下文压缩恢复与 MCP/Skills 标准化方面的实战经验与踩坑总结。
+
+---
+
+## 一、行业格局与标准收敛
+
+当前 Coding Agent 生态已稳定收束为**三层正交开放标准**：
+
+| 层级 | 开放标准 | 职责边界（防指令污染） |
+| :--- | :--- | :--- |
+| **静态上下文层** | `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` | 极简项目地图与核心铁律（会话启动必读，严格控体积） |
+| **流程技能层** | **Agent Skills (`SKILL.md`)** | 按需加载的多步骤团队协作协议（分诊、换班、L1/L2/L3 护栏） |
+| **运行时工具层** | **MCP (Model Context Protocol)** + **Hooks** | 确定性读写共享状态、任务 DAG、信箱、压缩前后自动检查点 |
+
+---
+
+## 二、同类代表项目横向对标
+
+| 项目 / 路线 | 代表能力 | 社区实战痛点 / 生态空白 |
+| :--- | :--- | :--- |
+| **Vibe Kanban / Conductor / Multica** | Git Worktree 并行隔离 + 可视化看板 + Diff 审阅 | 偏“一次性任务卡片”，**缺乏长期持久化岗位编制、代际交接（G1→G2→G3）与上下文腐烂治理** |
+| **Claude Code Agent Teams** | 官方原生子团队拆分与并行 | **强绑定单一模型与客户端**，多工具协作团队（Codex/OpenCode/Antigravity 混用）无法复用 |
+| **Gastown / 无约束 Swarm** | 高度自治的 Agent-to-Agent 自由协作 | 社区普遍反馈**复杂度高、容易无限互聊烧爆 Token、难以审计追责** |
+| **Beads (Steve Yegge)** | Git 友好依赖图（DAG）+ `ready/claim/close` 断点续传 | 解决任务状态失忆极佳，但**不管团队组织、角色权限边界、前台分诊与可视化管理台** |
+| **Superpowers + Oh-My-OpenCode** | 严苛 Spec-First + TDD 工程闭环 | 社区血泪教训：多层规则叠加极易产生**指令污染（Instruction Pollution）**，不同层职责必须正交 |
+
+---
+
+## 三、AI Team Hub v2 核心架构升级决策
+
+基于上述调研，v2 聚焦 3 项高杠杆能力，继续坚持 **Python 3.10+ 零第三方依赖、跨平台（Windows/macOS/Linux）、不脏项目 Git** 的工程铁律：
+
+1. **标准 `stdio` MCP Server (`mcp_server.py`)**
+   - 严格遵守 MCP 规范：**单行换行分隔 JSON-RPC 2.0**、UTF-8 编码、零非协议 `stdout` 输出（诊断全走 `stderr`），兼容 `2024-11-05` / `2025-03-26` / `2025-06-18` / `2025-11-25` 协议协商。
+   - **防 Tool Token 膨胀设计**：合并为 **6 个高密度粗粒度工具**（`team_status`、`team_route`、`team_heartbeat`、`team_tasks`、`team_inbox`、`team_handoff`），并同步暴露只读 **MCP Resources**（`team://...`），避免把冗长文档塞进每次工具定义。
+2. **Beads 启发的跨岗位任务依赖图（DAG）+ 压缩生命周期钩子（`hooks.py`）**
+   - 共享任务图保存在 `~/.ai-team-hub/runtime/<project_key>/tasks.json`（所有 worktree 共享、原子替换落盘），内置 **DFS 环路检测**、**上游完工自动解锁下游**、**自动写入下游岗位信箱与协作事件流**。
+   - 借鉴 Claude Code / Codex / OpenCode 最强防失忆模式：**`PreCompact` 钩子**（压缩前自动累加 `compaction_count`、落盘精炼脱敏快照）+ **`SessionStart` 钩子**（压缩/恢复后输出 `<team-os-recovery>` 短注入，≤30 行防反向膨胀）。
+3. **研发驾驶舱升级（Git Worktree 实时雷达 + DAG 看板 + 模板导入导出 + 一键配置中心）**
+   - 只读并发扫描 `git worktree list --porcelain`，精确展示每个 worktree 的当前分支、HEAD 短 SHA、脏文件数、相对默认主线的 `↑ahead / ↓behind` 偏移量，并自动挂载到对应岗位卡片；
+   - 新增可视化 **任务依赖图（DAG）看板**、**无路径泄漏的团队模板 JSON 导入/导出**，以及 **MCP / Hooks 跨端配置一键复制中心**。

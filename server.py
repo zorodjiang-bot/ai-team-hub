@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency HTTP server and REST API for AI Team Hub Web UI."""
+"""Zero-dependency HTTP server and REST API for AI Team Hub Web Cockpit."""
 
 from __future__ import annotations
 
@@ -18,7 +18,10 @@ UI_DIR = HERE / "ui"
 sys.path.insert(0, str(HERE))
 
 import core  # noqa: E402
+import hooks  # noqa: E402
 import sync_agent_configs  # noqa: E402
+import tasks as task_engine  # noqa: E402
+import worktree_radar  # noqa: E402
 
 
 def _resolve_project_by_key(project_key: str) -> Path:
@@ -38,11 +41,35 @@ def _lan_ip() -> str:
         return "127.0.0.1"
 
 
+def _build_full_project_view(root: Path) -> dict[str, Any]:
+    bundle = core.load_project_bundle(root)
+    pkey = bundle["project_key"]
+    rt_roles = core.load_runtime_state(pkey).get("roles", {})
+    wt = worktree_radar.scan_git_worktrees(root, roles=bundle["config"].get("roles", []), runtime_roles=rt_roles)
+    t_info = task_engine.list_tasks(root)
+    inboxes = core.list_all_inboxes(pkey, unread_only=False)
+    unread_count = sum(1 for m in inboxes if not m.get("acked"))
+
+    for r in bundle["roles"]:
+        r["worktree_status"] = wt["by_role"].get(r["role_id"])
+
+    bundle["worktree_radar"] = wt
+    bundle["tasks"] = t_info["tasks"]
+    bundle["task_summary"] = t_info["summary"]
+    bundle["inboxes"] = inboxes[:40]
+    bundle["summary"]["ready_task_count"] = t_info["summary"].get("ready", 0)
+    bundle["summary"]["blocked_task_count"] = t_info["summary"].get("blocked", 0)
+    bundle["summary"]["unread_inbox_count"] = unread_count
+    bundle["summary"]["worktree_count"] = wt["summary"].get("total", 0)
+    bundle["summary"]["dirty_worktree_count"] = wt["summary"].get("dirty_worktrees", 0)
+    bundle["client_configs"] = hooks.render_client_configs(HERE)
+    return bundle
+
+
 class TeamHubHandler(BaseHTTPRequestHandler):
-    server_version = "AITeamHub/1.0"
+    server_version = "AITeamHub/2.0"
 
     def log_message(self, fmt: str, *args: Any) -> None:
-        # Keep console output concise
         if args and str(args[1]).startswith(("4", "5")):
             super().log_message(fmt, *args)
 
@@ -83,7 +110,11 @@ class TeamHubHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
         try:
             if path == "/api/health":
-                self._send_json({"ok": True, "time": core.utc_now(), "lan_ip": _lan_ip()})
+                self._send_json({"ok": True, "version": "2.0.0", "time": core.utc_now(), "lan_ip": _lan_ip()})
+                return
+
+            if path == "/api/configs":
+                self._send_json(hooks.render_client_configs(HERE))
                 return
 
             if path == "/api/hub":
@@ -110,6 +141,7 @@ class TeamHubHandler(BaseHTTPRequestHandler):
                         "categories": core.ROLE_CATEGORIES,
                         "context_tiers": core.CONTEXT_TIERS,
                         "default_models": core.DEFAULT_MODELS,
+                        "client_configs": hooks.render_client_configs(HERE),
                         "lan_ip": _lan_ip(),
                     }
                 )
@@ -118,7 +150,37 @@ class TeamHubHandler(BaseHTTPRequestHandler):
             m_proj = _match(path, r"^/api/projects/([^/]+)$")
             if m_proj:
                 root = _resolve_project_by_key(m_proj[0])
-                self._send_json(core.load_project_bundle(root))
+                self._send_json(_build_full_project_view(root))
+                return
+
+            m_wt = _match(path, r"^/api/projects/([^/]+)/worktrees$")
+            if m_wt:
+                root = _resolve_project_by_key(m_wt[0])
+                cfg = core.load_team_config(root)
+                st = core.load_runtime_state(cfg["project_key"])
+                self._send_json(worktree_radar.scan_git_worktrees(root, roles=cfg.get("roles", []), runtime_roles=st.get("roles", {})))
+                return
+
+            m_tasks = _match(path, r"^/api/projects/([^/]+)/tasks$")
+            if m_tasks:
+                root = _resolve_project_by_key(m_tasks[0])
+                role_id = (qs.get("role_id") or [None])[0]
+                only_ready = ((qs.get("ready") or [""])[0]).lower() in ("1", "true", "yes")
+                self._send_json(task_engine.list_tasks(root, role_id=role_id, only_ready=only_ready))
+                return
+
+            m_inbox = _match(path, r"^/api/projects/([^/]+)/inbox$")
+            if m_inbox:
+                pkey = m_inbox[0]
+                _resolve_project_by_key(pkey)
+                unread_only = ((qs.get("unread") or [""])[0]).lower() in ("1", "true", "yes")
+                self._send_json({"messages": core.list_all_inboxes(pkey, unread_only=unread_only)})
+                return
+
+            m_tpl_ex = _match(path, r"^/api/projects/([^/]+)/template/export$")
+            if m_tpl_ex:
+                root = _resolve_project_by_key(m_tpl_ex[0])
+                self._send_json(core.export_team_template(root))
                 return
 
             m_route = _match(path, r"^/api/projects/([^/]+)/route$")
@@ -187,6 +249,70 @@ class TeamHubHandler(BaseHTTPRequestHandler):
                     )
                 core.append_event(pkey, kind="config", source="ui", target=role["role_id"], summary=f"新增岗位 {role['display_name']}")
                 self._send_json({"ok": True, "role": role, "queued_action": queued}, status=201)
+                return
+
+            m_tasks = _match(path, r"^/api/projects/([^/]+)/tasks$")
+            if m_tasks:
+                root = _resolve_project_by_key(m_tasks[0])
+                raw_deps = body.get("blocked_by") or []
+                if isinstance(raw_deps, str):
+                    raw_deps = [x.strip() for x in raw_deps.replace("，", ",").split(",") if x.strip()]
+                t = task_engine.create_task(
+                    root,
+                    title=str(body.get("title") or ""),
+                    owner_role=str(body.get("owner_role") or ""),
+                    description=str(body.get("description") or ""),
+                    priority=str(body.get("priority") or "P1"),
+                    blocked_by=raw_deps,
+                    created_by=str(body.get("created_by") or "ui"),
+                    deliverable=str(body.get("deliverable") or ""),
+                )
+                self._send_json({"ok": True, "task": t}, status=201)
+                return
+
+            m_ttrans = _match(path, r"^/api/projects/([^/]+)/tasks/([^/]+)/transition$")
+            if m_ttrans:
+                root = _resolve_project_by_key(m_ttrans[0])
+                res = task_engine.transition_task(
+                    root,
+                    m_ttrans[1],
+                    action=str(body.get("action") or ""),
+                    actor=str(body.get("actor") or "ui"),
+                    evidence=str(body.get("evidence") or ""),
+                    note=str(body.get("note") or ""),
+                    blocked_by=body.get("blocked_by"),
+                )
+                self._send_json({"ok": True, **res})
+                return
+
+            m_inbox = _match(path, r"^/api/projects/([^/]+)/inbox$")
+            if m_inbox:
+                root = _resolve_project_by_key(m_inbox[0])
+                msg = core.send_inbox_message(
+                    root,
+                    to_role=str(body.get("to_role") or ""),
+                    from_role=str(body.get("from_role") or "ui"),
+                    subject=str(body.get("subject") or ""),
+                    body=str(body.get("body") or ""),
+                    evidence=str(body.get("evidence") or ""),
+                )
+                self._send_json({"ok": True, "message": msg}, status=201)
+                return
+
+            m_ack = _match(path, r"^/api/projects/([^/]+)/inbox/([^/]+)/([^/]+)/ack$")
+            if m_ack:
+                root = _resolve_project_by_key(m_ack[0])
+                msg = core.ack_inbox_message(root, role_id=m_ack[1], message_id=m_ack[2])
+                self._send_json({"ok": True, "message": msg})
+                return
+
+            m_tpl_im = _match(path, r"^/api/projects/([^/]+)/template/import$")
+            if m_tpl_im:
+                root = _resolve_project_by_key(m_tpl_im[0])
+                tpl = body.get("template") or body
+                mode = str(body.get("mode") or "merge")
+                bundle = core.import_team_template(root, tpl, mode=mode)
+                self._send_json({"ok": True, "roles_count": len(bundle["roles"])})
                 return
 
             m_act = _match(path, r"^/api/projects/([^/]+)/actions$")
@@ -317,6 +443,18 @@ class TeamHubHandler(BaseHTTPRequestHandler):
                 core.append_event(pkey, kind="config", source="ui", target=rid, summary=f"删除岗位 {rid}")
                 self._send_json({"ok": True, "deleted": rid, "queued_action": queued})
                 return
+
+            m_task = _match(path, r"^/api/projects/([^/]+)/tasks/([^/]+)$")
+            if m_task:
+                root = _resolve_project_by_key(m_task[0])
+                qs = urllib.parse.parse_qs(parsed.query)
+                force = ((qs.get("force") or [""])[0]).lower() in ("1", "true", "yes")
+                ok = task_engine.delete_task(root, m_task[1], force=force)
+                if not ok:
+                    raise KeyError(f"Task not found: {m_task[1]}")
+                self._send_json({"ok": True, "deleted": m_task[1]})
+                return
+
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
         except KeyError as exc:
             self._send_json({"error": str(exc)}, status=404)
