@@ -13,7 +13,7 @@
         <div class="brand">
           <span class="brand-dot"></span>
           <span class="brand-name">AI Team Hub</span>
-          <span class="brand-tag">Team OS v2.1</span>
+          <span class="brand-tag">Team OS v2.2</span>
         </div>
         <div class="project-picker">
           <select id="projectSelect" aria-label="选择项目"></select>
@@ -162,16 +162,43 @@
             </div>
 
             <div class="card">
-              <h3>多人 / 多机协同同步（零污染 main 分支）</h3>
-              <p class="sub" id="syncStatusLine">通过 Git 孤儿引用 <code>refs/ai-team/sync</code> 或局域网点对点 CRDT 无冲突合并 DAG 任务、接口契约与队友分支雷达。</p>
-              <div class="card-footer" style="justify-content:flex-start;flex-wrap:wrap">
-                <button class="btn btn-secondary btn-sm" id="btnGitSnapshot">生成 Git 孤儿快照</button>
+              <h3>多人 / 多机协同同步（每人独占通道 · 零污染 main）</h3>
+              <p class="sub" id="syncStatusLine">每人仅推送自己的隐藏通道 <code>refs/ai-team/peers/&lt;slug&gt;</code>（0 冲突、不碰 main 或 feature 分支），支持总监增量简报、文件撞车预警与跨同事问答工单。</p>
+
+              <div class="form-grid mt-sm">
+                <label class="field">
+                  <span>我的对外称呼（同事见此名）</span>
+                  <input type="text" id="profOwnerName" placeholder="例如 张三" />
+                </label>
+                <label class="field">
+                  <span>我的专属通道标识 (peer_slug)</span>
+                  <input type="text" id="profPeerSlug" placeholder="例如 zhangsan" />
+                </label>
+                <label class="field full">
+                  <span>我的对外 AI 总监代理（同事找你时自动投递给此岗位）</span>
+                  <select id="profDirectorRole"></select>
+                </label>
+                <label class="check-field full">
+                  <input type="checkbox" id="profAutoFetch" checked />
+                  <span>SessionStart 后台静默拉取队友状态（不阻塞启动，默认不自动推送）</span>
+                </label>
+              </div>
+              <div class="card-footer" style="justify-content:flex-start;flex-wrap:wrap;gap:8px">
+                <button class="btn btn-primary btn-sm" id="btnSavePeerProfile">保存对外身份</button>
+                <button class="btn btn-secondary btn-sm" id="btnGitPull">拉取全队进度 (Pull)</button>
+                <button class="btn btn-secondary btn-sm" id="btnGitPush">推送我的状态 (Push)</button>
+                <button class="btn btn-ghost btn-sm" id="btnGitSnapshot">本地快照</button>
+                <button class="btn btn-ghost btn-sm" id="btnCheckDigest">查同事相对上次变化</button>
               </div>
               <div class="inline-peer mt-sm">
-                <input type="text" id="peerUrlInput" placeholder="输入同事局域网地址，例如 http://192.168.1.25:8765" />
-                <button class="btn btn-primary btn-sm" id="btnSyncPeer">双向互同步</button>
+                <input type="text" id="peerUrlInput" placeholder="局域网同事地址，例如 http://192.168.1.25:8765" />
+                <button class="btn btn-secondary btn-sm" id="btnSyncPeer">局域网互同步</button>
               </div>
+              <div id="digestDiffBox" class="sim-result hidden mt-sm"></div>
+              <div class="sub mt-sm"><strong>同事通讯录 &amp; 对外总监代理</strong>（无需记对方内部岗位名，直接按同事称呼/标识发问）</div>
               <div id="peersList" class="stack-list mt-sm"></div>
+              <div class="sub mt-md"><strong>跨同事总监问答工单</strong>（L2 最多 2 轮自动熔断 · 外部数据只读防注入）</div>
+              <div id="peerTicketsList" class="stack-list mt-sm"></div>
             </div>
           </div>
 

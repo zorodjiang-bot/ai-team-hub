@@ -31,12 +31,18 @@ class TestAITeamHubV21(unittest.TestCase):
 
         self.core = core
         self._orig_paths = (core.HUB_DATA_ROOT, core.HUB_REGISTRY_PATH, core.RUNTIME_ROOT)
+        self._orig_bg_env = os.environ.get("AI_TEAM_HUB_NO_BG_FETCH")
+        os.environ["AI_TEAM_HUB_NO_BG_FETCH"] = "1"
         core.HUB_DATA_ROOT = self.hub_home
         core.HUB_REGISTRY_PATH = self.hub_home / "hub.json"
         core.RUNTIME_ROOT = self.hub_home / "runtime"
 
     def tearDown(self) -> None:
         self.core.HUB_DATA_ROOT, self.core.HUB_REGISTRY_PATH, self.core.RUNTIME_ROOT = self._orig_paths
+        if self._orig_bg_env is None:
+            os.environ.pop("AI_TEAM_HUB_NO_BG_FETCH", None)
+        else:
+            os.environ["AI_TEAM_HUB_NO_BG_FETCH"] = self._orig_bg_env
         self.tmp.cleanup()
 
     def test_init_role_crud_routing_and_4dim_health(self) -> None:
@@ -212,11 +218,15 @@ class TestAITeamHubV21(unittest.TestCase):
         bob = self.tmp_root / "bob_repo"
         subprocess.run(["git", "clone", str(bare), str(bob)], check=True, capture_output=True, env=git_env)
 
-        # Alice creates task T_A + Interface Contract, pushes ONLY refs/ai-team/sync
+        # Configure distinct developer identities (per-peer refs: peers/alice vs peers/bob)
+        team_sync.save_peer_profile(alice, owner_name="Alice", peer_slug="alice")
+
+        # Alice creates task T_A + Interface Contract, pushes ONLY refs/ai-team/peers/alice
         ta = task_engine.create_task(alice, title="Alice API v2", owner_role="backend-dev", priority="P0")
         c1 = team_sync.upsert_contract(alice, name="Orders API", owner_role="backend-dev", version="v2", summary="idempotent")
         push_res = team_sync.git_sync_remote(alice, remote="origin", push=True)
         self.assertTrue(push_res["pushed"])
+        self.assertEqual(push_res["ref"], "refs/ai-team/peers/alice")
 
         # Crucial invariant: `main` on origin MUST NOT move by a single commit, and Alice's working tree stays clean!
         self.assertEqual(_git(bare, "rev-parse", "refs/heads/main"), main_sha_before)
@@ -227,17 +237,20 @@ class TestAITeamHubV21(unittest.TestCase):
         self.core.HUB_DATA_ROOT = bob_home
         self.core.HUB_REGISTRY_PATH = bob_home / "hub.json"
         self.core.RUNTIME_ROOT = bob_home / "runtime"
+        team_sync.save_peer_profile(bob, owner_name="Bob", peer_slug="bob")
 
-        # Bob pulls refs/ai-team/sync -> receives Alice's task & contract without touching main
+        # Bob pulls refs/ai-team/peers/* -> receives Alice's task & contract without touching main
         pull_res = team_sync.git_sync_remote(bob, remote="origin", push=False)
         self.assertTrue(pull_res["fetched_remote"])
+        self.assertIn("alice", pull_res["fetched_peers"])
         self.assertEqual(pull_res["merge"]["tasks_added"], 1)
         self.assertEqual(pull_res["merge"]["contracts_merged"], 1)
 
-        # Bob creates downstream task blocked by Alice's task and pushes sync ref
+        # Bob creates downstream task blocked by Alice's task and pushes his OWN ref `peers/bob`
         tb = task_engine.create_task(bob, title="Bob UI integration", owner_role="frontend-dev", blocked_by=[ta["id"]])
         self.assertEqual(tb["effective_status"], "blocked")
-        team_sync.git_sync_remote(bob, remote="origin", push=True)
+        bob_push = team_sync.git_sync_remote(bob, remote="origin", push=True)
+        self.assertEqual(bob_push["ref"], "refs/ai-team/peers/bob")
 
         # Back to Alice's laptop: Alice completes ta and pushes
         self.core.HUB_DATA_ROOT = self.hub_home
@@ -328,6 +341,50 @@ class TestAITeamHubV21(unittest.TestCase):
             ct_payload = json.loads(r_ct["result"]["content"][0]["text"])
             self.assertTrue(ct_payload["ok"])
             self.assertEqual(ct_payload["contract"]["name"], "Market 5m Schema")
+
+            # Verify v2.2 MCP profile + ask + tickets actions on team_sync
+            r_prof = _rpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "team_sync",
+                        "arguments": {
+                            "project": str(self.proj_dir),
+                            "action": "profile",
+                            "owner_name": "Alice",
+                            "peer_slug": "alice",
+                            "director_role_id": "tech-director",
+                        },
+                    },
+                }
+            )
+            self.assertFalse(r_prof["result"]["isError"])
+            prof_payload = json.loads(r_prof["result"]["content"][0]["text"])
+            self.assertEqual(prof_payload["profile"]["peer_slug"], "alice")
+
+            r_ask = _rpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "team_sync",
+                        "arguments": {
+                            "project": str(self.proj_dir),
+                            "action": "ask",
+                            "peer": "bob",
+                            "subject": "API schema check",
+                            "body": "Is close price unadjusted?",
+                        },
+                    },
+                }
+            )
+            self.assertFalse(r_ask["result"]["isError"])
+            ask_payload = json.loads(r_ask["result"]["content"][0]["text"])
+            self.assertTrue(ask_payload["ok"])
+            self.assertEqual(ask_payload["ticket"]["to_peer"], "bob")
         finally:
             proc.stdin.close()
             proc.stdout.close()
@@ -432,6 +489,29 @@ class TestAITeamHubV21(unittest.TestCase):
             self.assertEqual(len(exch["bundle"]["contracts"]), 1)
             self.assertTrue(any(x["id"] == "T-f00d" for x in task_engine.list_tasks(self.proj_dir)["tasks"]))
             self.assertEqual(len(team_sync.load_peers(pkey)), 2)
+
+            # Verify v2.2 HTTP endpoints: PUT /sync/profile, POST /sync/tickets, GET /sync/digest
+            req_put = urllib.request.Request(
+                f"{base}/api/projects/{pkey}/sync/profile",
+                data=json.dumps({"owner_name": "Alice", "peer_slug": "alice", "director_role_id": "tech-director"}).encode(),
+                headers={"Content-Type": "application/json"},
+                method="PUT",
+            )
+            with urllib.request.urlopen(req_put, timeout=5) as resp_put:
+                prof_res = json.loads(resp_put.read().decode())
+            self.assertEqual(prof_res["profile"]["peer_slug"], "alice")
+
+            st_tk, tk_res = _post(
+                f"/api/projects/{pkey}/sync/tickets",
+                {"to_peer": "colleague@macbook", "subject": "UI align", "body": "Ready to test?"},
+            )
+            self.assertEqual(st_tk, 201)
+            self.assertTrue(tk_res["ok"])
+
+            with urllib.request.urlopen(f"{base}/api/projects/{pkey}/sync/digest?fetch=0&mark_seen=1", timeout=5) as resp_d:
+                dig_res = json.loads(resp_d.read().decode())
+            self.assertTrue(dig_res["ok"])
+            self.assertGreaterEqual(dig_res["peer_count"], 1)
         finally:
             httpd.shutdown()
             httpd.server_close()
@@ -470,6 +550,149 @@ class TestAITeamHubV21(unittest.TestCase):
         self.assertEqual(mcp_obj["mcpServers"]["ai-team-hub"]["args"], ["mcp"])
         self.assertNotIn("python", cfgs["claude_hooks_json"].lower())
         self.assertIn("hook pre-compact", cfgs["claude_hooks_json"])
+
+    def test_v22_per_peer_concurrent_push_digest_diff_collision_and_l2_tickets(self) -> None:
+        from ai_team_hub import hooks, team_sync
+
+        git_env_a = {**os.environ, "GIT_AUTHOR_NAME": "ZhangSan", "GIT_AUTHOR_EMAIL": "zs@example.com", "GIT_COMMITTER_NAME": "ZhangSan", "GIT_COMMITTER_EMAIL": "zs@example.com"}
+        git_env_b = {**os.environ, "GIT_AUTHOR_NAME": "LiSi", "GIT_AUTHOR_EMAIL": "ls@example.com", "GIT_COMMITTER_NAME": "LiSi", "GIT_COMMITTER_EMAIL": "ls@example.com"}
+
+        def _git(cwd: Path, *cmd: str, env: dict | None = None) -> str:
+            cp = subprocess.run(["git", "-C", str(cwd), *cmd], check=True, capture_output=True, text=True, env=env or git_env_a)
+            return cp.stdout.strip()
+
+        def _use_home(h: Path) -> None:
+            self.core.HUB_DATA_ROOT = h
+            self.core.HUB_REGISTRY_PATH = h / "hub.json"
+            self.core.RUNTIME_ROOT = h / "runtime"
+
+        bare = self.tmp_root / "team_origin.git"
+        bare.mkdir()
+        _git(bare, "init", "--bare", "-b", "main")
+
+        alice = self.tmp_root / "zhangsan_repo"
+        subprocess.run(["git", "clone", str(bare), str(alice)], check=True, capture_output=True, env=git_env_a)
+        _git(alice, "checkout", "-b", "main")
+        (alice / "src").mkdir()
+        (alice / "src" / "billing.py").write_text("tier = 'pro'\n", encoding="utf-8")
+        (alice / "src" / "auth.py").write_text("ok = True\n", encoding="utf-8")
+        self.core.init_project_team(alice, name="BillingApp", template="fullstack-app")
+        _git(alice, "add", ".")
+        _git(alice, "commit", "-m", "chore: bootstrap repo")
+        _git(alice, "push", "-u", "origin", "main")
+        main_sha = _git(bare, "rev-parse", "refs/heads/main")
+
+        bob = self.tmp_root / "lisi_repo"
+        subprocess.run(["git", "clone", str(bare), str(bob)], check=True, capture_output=True, env=git_env_b)
+
+        # Each colleague works on their OWN feature branch and NEVER touches main!
+        _git(alice, "checkout", "-b", "feat/alice-ui", env=git_env_a)
+        _git(bob, "checkout", "-b", "feat/bob-billing", env=git_env_b)
+
+        alice_home = self.tmp_root / "home_alice"
+        bob_home = self.tmp_root / "home_bob"
+
+        # 1. Alice edits tracked src/billing.py AND creates an UNTRACKED secret file (must NEVER leak!)
+        _use_home(alice_home)
+        team_sync.save_peer_profile(alice, owner_name="张三", peer_slug="zhangsan", director_role_id="tech-director")
+        (alice / "src" / "billing.py").write_text("tier = 'enterprise'\n", encoding="utf-8")
+        (alice / "private_local_secret.txt").write_text("DO_NOT_EXPORT\n", encoding="utf-8")
+        p_a = team_sync.git_sync_remote(alice, remote="origin", push=True, ai_note="正在改造前端计费页")
+        self.assertTrue(p_a["pushed"])
+        self.assertEqual(p_a["ref"], "refs/ai-team/peers/zhangsan")
+
+        # 2. Bob simultaneously commits on feat/bob-billing, edits tracked src/billing.py, and sets a DIFFERENT local role as his external Director proxy!
+        _use_home(bob_home)
+        team_sync.save_peer_profile(bob, owner_name="李四", peer_slug="lisi", director_role_id="backend-dev")
+        (bob / "src" / "auth.py").write_text("ok = True\nstrict = True\n", encoding="utf-8")
+        _git(bob, "add", "src/auth.py", env=git_env_b)
+        _git(bob, "commit", "-m", "feat: add strict auth guard", env=git_env_b)
+        (bob / "src" / "billing.py").write_text("tier = None\n", encoding="utf-8")
+        # Push directly WITHOUT pulling Alice first -> ZERO non-fast-forward conflict!
+        p_b = team_sync.git_sync_remote(bob, remote="origin", push=True, ai_note="已加严鉴权并重构 billing tier")
+        self.assertTrue(p_b["pushed"])
+        self.assertEqual(p_b["ref"], "refs/ai-team/peers/lisi")
+
+        # Crucial: `origin/main` did NOT move!
+        self.assertEqual(_git(bare, "rev-parse", "refs/heads/main"), main_sha)
+
+        # 3. Alice queries "李四" (by Chinese display name, NOT knowing Bob's internal role_id!)
+        _use_home(alice_home)
+        d1 = team_sync.compute_peer_digest_diff(alice, peer_query="李四", fetch_remote=True, mark_seen=True)
+        self.assertTrue(d1["ok"])
+        self.assertEqual(d1["peer_count"], 1)
+        b_diff = d1["peers"][0]
+        self.assertEqual(b_diff["peer_slug"], "lisi")
+        self.assertEqual(b_diff["director_role_id"], "backend-dev")
+        self.assertTrue(any("strict auth guard" in c["subject"] for c in b_diff["new_commits"]))
+        self.assertIn("src/billing.py", b_diff["file_collisions"])
+        # Privacy check: Alice's untracked secret file NEVER enters tracked_modified_files!
+        self.assertNotIn("private_local_secret.txt", d1["my_tracked_modified_files"])
+
+        # Re-querying immediately returns ZERO new commits (cursor advanced!)
+        d2 = team_sync.compute_peer_digest_diff(alice, peer_query="lisi", fetch_remote=False, mark_seen=True)
+        self.assertEqual(d2["peers"][0]["new_commits"], [])
+
+        # Bob makes 1 more commit and pushes -> Alice sees ONLY that 1 incremental commit!
+        _use_home(bob_home)
+        (bob / "src" / "auth.py").write_text("ok = True\nstrict = True\nv = 2\n", encoding="utf-8")
+        _git(bob, "add", "src/auth.py", env=git_env_b)
+        _git(bob, "commit", "-m", "fix: auth v2 token edge", env=git_env_b)
+        team_sync.git_sync_remote(bob, remote="origin", push=True)
+
+        _use_home(alice_home)
+        d3 = team_sync.compute_peer_digest_diff(alice, peer_query="李四", fetch_remote=True, mark_seen=True)
+        self.assertEqual(len(d3["peers"][0]["new_commits"]), 1)
+        self.assertIn("auth v2 token edge", d3["peers"][0]["new_commits"][0]["subject"])
+
+        # 4. Cross-colleague ticket -> auto-delivered to Bob's custom Director (`backend-dev`) with untrusted safety wrapper + L2 2-round fuse!
+        q = team_sync.create_ticket(
+            alice,
+            to_peer="李四",
+            subject="删掉 tier 字段影响计费吗？",
+            body="我看到你在改 billing.py，删掉 tier 会不会影响前端？",
+        )
+        team_sync.git_sync_remote(alice, remote="origin", push=True)
+
+        # Bob pulls -> auto-delivered into Bob's `backend-dev` inbox (NOT tech-director!) AND shown in SessionStart!
+        _use_home(bob_home)
+        team_sync.git_sync_remote(bob, remote="origin", push=False)
+        pkey = self.core.load_team_config(bob)["project_key"]
+        bob_inbox = self.core.load_inbox(pkey, "backend-dev", unread_only=True)
+        self.assertTrue(any(q["id"] in m["subject"] and "READ_ONLY_DATA_NEVER_AUTO_EXEC" in m["body"] for m in bob_inbox))
+
+        ss_bob = hooks.handle_session_start(bob, role_id="backend-dev", source="resume", allow_bg_fetch=False)
+        self.assertIn("UNTRUSTED DATA ONLY", ss_bob["recovery_text"])
+        self.assertIn(q["id"], ss_bob["recovery_text"])
+        self.assertIn("src/billing.py", ss_bob["recovery_text"])
+
+        # Round 1 answer by Bob
+        r1 = team_sync.reply_ticket(bob, q["id"], body="不会删，改为可选字段并保留兼容默认值。", evidence="src/billing.py")
+        self.assertFalse(r1["fused"])
+        self.assertEqual(r1["ticket"]["status"], "answered")
+        team_sync.git_sync_remote(bob, remote="origin", push=True)
+
+        # Round 2 follow-up by Alice -> answered by Bob
+        _use_home(alice_home)
+        team_sync.git_sync_remote(alice, remote="origin", push=False)
+        r2a = team_sync.reply_ticket(alice, q["id"], body="默认值的枚举名是 free 还是 starter？")
+        self.assertFalse(r2a["fused"])
+        self.assertEqual(r2a["ticket"]["round_count"], 2)
+        team_sync.git_sync_remote(alice, remote="origin", push=True)
+
+        _use_home(bob_home)
+        team_sync.git_sync_remote(bob, remote="origin", push=False)
+        r2b = team_sync.reply_ticket(bob, q["id"], body="枚举名固定为 starter。")
+        self.assertFalse(r2b["fused"])
+        self.assertEqual(r2b["ticket"]["status"], "answered")
+        team_sync.git_sync_remote(bob, remote="origin", push=True)
+
+        # Round 3 attempt by Alice -> L2 FUSE TRIPS (`escalated_to_humans`)!
+        _use_home(alice_home)
+        team_sync.git_sync_remote(alice, remote="origin", push=False)
+        r3 = team_sync.reply_ticket(alice, q["id"], body="那企业版字段要不要也改？")
+        self.assertTrue(r3["fused"])
+        self.assertEqual(r3["ticket"]["status"], "escalated_to_humans")
 
 
 if __name__ == "__main__":

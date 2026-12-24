@@ -132,19 +132,57 @@ def main(argv: list[str] | None = None) -> int:
     ct_set.add_argument("--consumers", default="")
     ct_set.add_argument("--status", default="agreed", choices=["draft", "agreed", "deprecated"])
 
-    # Multi-developer team sync (Git orphan ref + LAN peer)
-    p_sy = sub.add_parser("sync", help="Multi-developer CRDT sync via Git orphan ref `refs/ai-team/sync` or LAN peer")
+    # Multi-developer team sync (per-peer Git orphan refs, Director Digest, async tickets, LAN peer)
+    p_sy = sub.add_parser("sync", help="Multi-developer per-peer sync (`refs/ai-team/peers/<slug>`), Director Digest, async tickets, or LAN peer")
     sy_sub = p_sy.add_subparsers(dest="sy_cmd", required=True)
-    for cname in ("status", "snapshot"):
-        sp = sy_sub.add_parser(cname)
-        sp.add_argument("--project", default=".")
+    sy_st = sy_sub.add_parser("status")
+    sy_st.add_argument("--project", default=".")
+    sy_sn = sy_sub.add_parser("snapshot")
+    sy_sn.add_argument("--project", default=".")
+    sy_sn.add_argument("--note", default="")
     for cname in ("pull", "push"):
         sp = sy_sub.add_parser(cname)
         sp.add_argument("--project", default=".")
         sp.add_argument("--remote", default="origin")
+        sp.add_argument("--note", default="")
     sy_peer = sy_sub.add_parser("peer")
     sy_peer.add_argument("--project", default=".")
     sy_peer.add_argument("--url", required=True, help="Colleague AI Team Hub URL, e.g. http://192.168.1.25:8765")
+    sy_prof = sy_sub.add_parser("profile", help="View or configure local developer identity & external AI Director role")
+    sy_prof.add_argument("--project", default=".")
+    sy_prof.add_argument("--owner", default=None)
+    sy_prof.add_argument("--slug", default=None)
+    sy_prof.add_argument("--director", default=None)
+    sy_dig = sy_sub.add_parser("digest", help="Compare colleague Director Digest since last check + tracked-file collision warning")
+    sy_dig.add_argument("--project", default=".")
+    sy_dig.add_argument("--peer", default="")
+    sy_dig.add_argument("--fetch", action="store_true")
+    sy_dig.add_argument("--remote", default="origin")
+    sy_dig.add_argument("--no-mark-seen", action="store_true")
+    sy_ask = sy_sub.add_parser("ask", help="Open a cross-colleague Director ticket")
+    sy_ask.add_argument("--project", default=".")
+    sy_ask.add_argument("--to", required=True, help="Colleague peer_slug, owner_name, or Director name")
+    sy_ask.add_argument("--subject", default="")
+    sy_ask.add_argument("--body", required=True)
+    sy_ask.add_argument("--evidence", default="")
+    sy_ask.add_argument("--push", action="store_true")
+    sy_ask.add_argument("--remote", default="origin")
+    sy_rep = sy_sub.add_parser("reply", help="Reply to an open cross-colleague ticket (enforces L2 round fuse)")
+    sy_rep.add_argument("--project", default=".")
+    sy_rep.add_argument("--id", required=True)
+    sy_rep.add_argument("--body", required=True)
+    sy_rep.add_argument("--evidence", default="")
+    sy_rep.add_argument("--push", action="store_true")
+    sy_rep.add_argument("--remote", default="origin")
+    sy_cls = sy_sub.add_parser("close", help="Close a cross-colleague ticket")
+    sy_cls.add_argument("--project", default=".")
+    sy_cls.add_argument("--id", required=True)
+    sy_cls.add_argument("--note", default="")
+    sy_cls.add_argument("--push", action="store_true")
+    sy_cls.add_argument("--remote", default="origin")
+    sy_tks = sy_sub.add_parser("tickets", help="List cross-colleague Director tickets")
+    sy_tks.add_argument("--project", default=".")
+    sy_tks.add_argument("--all", action="store_true")
 
     # Cross-agent inbox
     p_in = sub.add_parser("inbox", help="Cross-agent inbox messages")
@@ -348,16 +386,68 @@ def main(argv: list[str] | None = None) -> int:
             _print_json(team_sync.git_sync_status(args.project))
             return 0
         if args.sy_cmd == "snapshot":
-            _print_json(team_sync.git_sync_snapshot(args.project))
+            _print_json(team_sync.git_sync_snapshot(args.project, ai_note=args.note))
             return 0
         if args.sy_cmd == "pull":
             _print_json(team_sync.git_sync_remote(args.project, remote=args.remote, push=False))
             return 0
         if args.sy_cmd == "push":
-            _print_json(team_sync.git_sync_remote(args.project, remote=args.remote, push=True))
+            _print_json(team_sync.git_sync_remote(args.project, remote=args.remote, push=True, ai_note=args.note))
             return 0
         if args.sy_cmd == "peer":
             _print_json(team_sync.sync_with_peer_url(args.project, args.url))
+            return 0
+        if args.sy_cmd == "profile":
+            if args.owner is not None or args.slug is not None or args.director is not None:
+                _print_json(
+                    team_sync.save_peer_profile(
+                        args.project,
+                        owner_name=args.owner,
+                        peer_slug=args.slug,
+                        director_role_id=args.director,
+                    )
+                )
+            else:
+                _print_json(team_sync.load_peer_profile(args.project))
+            return 0
+        if args.sy_cmd == "digest":
+            _print_json(
+                team_sync.compute_peer_digest_diff(
+                    args.project,
+                    peer_query=args.peer,
+                    mark_seen=not args.no_mark_seen,
+                    fetch_remote=args.fetch,
+                    remote=args.remote,
+                )
+            )
+            return 0
+        if args.sy_cmd == "ask":
+            tk = team_sync.create_ticket(
+                args.project,
+                to_peer=args.to,
+                subject=args.subject,
+                body=args.body,
+                evidence=args.evidence,
+            )
+            out = {"ok": True, "ticket": tk}
+            if args.push:
+                out["push"] = team_sync.git_sync_remote(args.project, remote=args.remote, push=True)
+            _print_json(out)
+            return 0
+        if args.sy_cmd == "reply":
+            res = team_sync.reply_ticket(args.project, args.id, body=args.body, evidence=args.evidence)
+            if args.push:
+                res["push"] = team_sync.git_sync_remote(args.project, remote=args.remote, push=True)
+            _print_json(res)
+            return 0
+        if args.sy_cmd == "close":
+            res = team_sync.close_ticket(args.project, args.id, note=args.note)
+            if args.push:
+                res["push"] = team_sync.git_sync_remote(args.project, remote=args.remote, push=True)
+            _print_json(res)
+            return 0
+        if args.sy_cmd == "tickets":
+            _print_json(team_sync.list_tickets(args.project, include_closed=args.all))
             return 0
 
     if args.cmd == "inbox":

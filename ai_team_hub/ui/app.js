@@ -395,31 +395,136 @@ function renderContracts() {
 
 function renderSyncPanel() {
   const ss = state.bundle.sync_status || {};
+  const prof = state.bundle.peer_profile || ss.profile || {};
   const line = $("syncStatusLine");
+  const collCount = (ss.file_collisions || []).length;
+  const collHtml = collCount
+    ? ` · <span style="color:var(--amber)"><strong>⚠ 检测到 ${collCount} 位同事正在修改相同已跟踪文件</strong></span>`
+    : "";
   line.innerHTML = ss.has_local_ref
-    ? `孤儿引用 <code>${escapeHtml(ss.ref)}</code> 已就绪（提交 <code>${escapeHtml(ss.ref_commit)}</code>，零污染 <code>main</code>）· 本机标识 <code>${escapeHtml(ss.local_peer)}</code>`
-    : `尚无本地 <code>${escapeHtml(ss.ref || "refs/ai-team/sync")}</code> 快照；点下方按钮即可打包（绝不改代码或 <code>main</code>）。`;
+    ? `我的独占通道 <code>${escapeHtml(ss.local_ref || ss.ref)}</code> 已就绪（<code>${escapeHtml(ss.ref_commit)}</code>，零冲突、不碰 <code>main</code>）${collHtml}`
+    : `尚无本地 <code>${escapeHtml(ss.local_ref || "refs/ai-team/peers/me")}</code> 快照；点「本地快照」或「推送我的状态」即生成（不碰代码或 <code>main</code>）。${collHtml}`;
+
+  if ($("profOwnerName")) {
+    $("profOwnerName").value = prof.owner_name || "";
+    $("profPeerSlug").value = prof.peer_slug || "";
+    $("profAutoFetch").checked = prof.auto_fetch_on_session_start !== false;
+    const dSel = $("profDirectorRole");
+    dSel.innerHTML = "";
+    (state.bundle.roles || []).forEach((r) => {
+      const opt = document.createElement("option");
+      opt.value = r.role_id;
+      opt.textContent = `${r.display_name} (${r.role_id})`;
+      dSel.appendChild(opt);
+    });
+    if (prof.director_role_id) dSel.value = prof.director_role_id;
+  }
 
   const peers = ss.peers || [];
   const pl = $("peersList");
   if (!peers.length) {
-    pl.innerHTML = `<div class="empty-sm">暂无已同步的多机队友记录。执行一次快照或局域网互同步后显示。</div>`;
+    pl.innerHTML = `<div class="empty-sm">暂无已同步的队友记录。执行一次拉取、快照或局域网互同步后显示。</div>`;
   } else {
     pl.innerHTML = peers
       .map((p) => {
-        const rolesTxt = (p.active_roles || []).map((r) => `${r.display_name} (${r.branch || "main"})`).join(" · ") || "待命中";
+        const pslug = p.peer_slug || p.peer_id;
+        const isMe = pslug === prof.peer_slug;
+        const digest = p.digest || {};
+        const dirTxt = p.director_display_name ? `对外总监：${p.director_display_name}` : "";
+        const brTxt = digest.branch ? `分支：${digest.branch}@${digest.head_short || ""}` : "";
+        const filesCnt = (digest.tracked_modified_files || []).length;
+        const noteTxt = digest.ai_note ? `备注：${digest.ai_note}` : "";
         return `
           <div class="list-item">
             <div>
-              <div class="list-item-title mono">${escapeHtml(p.peer_id)}</div>
-              <div class="list-item-meta">${escapeHtml(rolesTxt)}</div>
+              <div class="list-item-title">
+                ${escapeHtml(p.owner_name || p.author || pslug)}
+                <span class="mono muted">@${escapeHtml(pslug)}</span>
+                ${isMe ? `<span class="pill">本机</span>` : ""}
+              </div>
+              <div class="list-item-meta">${escapeHtml([dirTxt, brTxt, filesCnt ? `在改已跟踪文件 ${filesCnt} 个` : ""].filter(Boolean).join(" · "))}</div>
+              ${noteTxt ? `<div class="list-item-meta">${escapeHtml(noteTxt)}</div>` : ""}
               <div class="list-item-meta">同步时间：${escapeHtml(p.updated_at || "")}</div>
             </div>
+            ${
+              !isMe
+                ? `<div style="display:flex;gap:6px;flex-wrap:wrap">
+                    <button class="btn btn-ghost btn-xs" data-pdiff="${escapeHtml(pslug)}">查相对上次变化</button>
+                    <button class="btn btn-secondary btn-xs" data-pask="${escapeHtml(pslug)}" data-pname="${escapeHtml(p.owner_name || pslug)}">问对方总监</button>
+                  </div>`
+                : ""
+            }
           </div>
         `;
       })
       .join("");
   }
+
+  const tks = state.bundle.sync_tickets || [];
+  const tl = $("peerTicketsList");
+  if (tl) {
+    if (!tks.length) {
+      tl.innerHTML = `<div class="empty-sm">暂无跨同事问答工单。点击上方同事卡片的「问对方总监」即可发起。</div>`;
+    } else {
+      tl.innerHTML = tks
+        .map((q) => {
+          const latest = (q.messages || [])[q.messages.length - 1] || {};
+          const stClass = q.status === "escalated_to_humans" ? "wt-dirty" : q.status === "answered" ? "wt-clean" : "wt-behind";
+          return `
+            <div class="list-item">
+              <div>
+                <div class="list-item-title">
+                  <span class="mono">${escapeHtml(q.id)}</span>
+                  <span class="wt-badge ${stClass}">${escapeHtml(q.status)} · ${q.round_count}/${q.max_rounds}轮</span>
+                  ${escapeHtml(q.subject)}
+                </div>
+                <div class="list-item-meta">${escapeHtml(q.from_owner || q.from_peer)} → ${escapeHtml(q.to_owner || q.to_peer)}</div>
+                <div class="list-item-meta">最新：${escapeHtml(latest.body || "")}</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                ${q.status !== "closed" && q.status !== "escalated_to_humans" ? `<button class="btn btn-secondary btn-xs" data-qreply="${escapeHtml(q.id)}">回复</button>` : ""}
+                ${q.status !== "closed" ? `<button class="btn btn-ghost btn-xs" data-qclose="${escapeHtml(q.id)}">结案</button>` : ""}
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+  }
+}
+
+function renderDigestDiffBox(data) {
+  const box = $("digestDiffBox");
+  if (!box) return;
+  box.classList.remove("hidden");
+  if (!data.ok) {
+    box.innerHTML = `<div><strong>查询提示：</strong>${escapeHtml(data.error || "未知错误")}</div>`;
+    return;
+  }
+  const peers = data.peers || [];
+  if (!peers.length) {
+    box.innerHTML = `<div>暂无其他同事的同步摘要。请同事先推送一次 <code>refs/ai-team/peers/&lt;slug&gt;</code> 或局域网互同步。</div>`;
+    return;
+  }
+  box.innerHTML = peers
+    .map((p) => {
+      const colHtml = (p.file_collisions || []).length
+        ? `<div style="color:var(--amber);margin-top:4px"><strong>⚠ 文件修改撞车预警：</strong>${escapeHtml(p.file_collisions.join(", "))}</div>`
+        : "";
+      const commits = (p.new_commits || []).map((c) => `${c.sha} ${c.subject}`).slice(0, 4).join("；");
+      const done = (p.newly_completed_tasks || []).map((t) => `${t.id} ${t.title}`).join("；");
+      const prog = (p.in_progress_tasks || []).map((t) => `${t.id} ${t.title}`).join("；");
+      const cts = (p.changed_contracts || []).map((c) => `${c.name} ${c.version}(${c.change})`).join("；");
+      return `
+        <div style="padding:6px 0;border-bottom:1px solid var(--border)">
+          <div><strong>${escapeHtml(p.owner_name)} (@${escapeHtml(p.peer_slug)})</strong> · 对外总监：${escapeHtml(p.director_display_name || "未设置")} · 对比基线：<code>${escapeHtml(p.since)}</code></div>
+          ${p.ai_note ? `<div class="mt-sm">总监备注：${escapeHtml(p.ai_note)}</div>` : ""}
+          <div class="muted mt-sm">新增提交：${escapeHtml(commits || "无")} | 新完工任务：${escapeHtml(done || "无")} | 进行中：${escapeHtml(prog || "无")} | 契约变化：${escapeHtml(cts || "无")}</div>
+          ${colHtml}
+        </div>
+      `;
+    })
+    .join("");
 }
 
 function renderTriagePanel() {
@@ -815,13 +920,68 @@ function bindEvents() {
     }
   });
 
+  $("btnSavePeerProfile")?.addEventListener("click", async () => {
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/sync/profile`, {
+        method: "PUT",
+        body: JSON.stringify({
+          owner_name: $("profOwnerName").value.trim(),
+          peer_slug: $("profPeerSlug").value.trim(),
+          director_role_id: $("profDirectorRole").value,
+          auto_fetch_on_session_start: $("profAutoFetch").checked,
+        }),
+      });
+      showToast(`对外身份已保存：${res.profile.owner_name} (@${res.profile.peer_slug}) · 代理总监 ${res.profile.director_display_name}`);
+      await loadProject(state.currentKey);
+    } catch (err) {
+      showToast(`保存失败：${err.message}`);
+    }
+  });
+
+  $("btnGitPull")?.addEventListener("click", async () => {
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/sync/pull`, {
+        method: "POST",
+        body: "{}",
+      });
+      showToast(`已拉取 ${(res.fetched_peers || []).length} 位队友通道（新增任务 ${res.merge?.tasks_added || 0}、工单 ${res.merge?.tickets_added || 0}）`);
+      await loadProject(state.currentKey);
+    } catch (err) {
+      showToast(`拉取失败：${err.message}`);
+    }
+  });
+
+  $("btnGitPush")?.addEventListener("click", async () => {
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/sync/push`, {
+        method: "POST",
+        body: "{}",
+      });
+      showToast(`已推送我的独占通道 ${res.ref}（零冲突、不碰 main）`);
+      await loadProject(state.currentKey);
+    } catch (err) {
+      showToast(`推送失败：${err.message}`);
+    }
+  });
+
+  $("btnCheckDigest")?.addEventListener("click", async () => {
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/sync/digest?fetch=1&mark_seen=1`);
+      renderDigestDiffBox(res);
+      showToast("已刷新同事相对上次增量简报");
+      await loadProject(state.currentKey);
+    } catch (err) {
+      showToast(`查询失败：${err.message}`);
+    }
+  });
+
   $("btnGitSnapshot").addEventListener("click", async () => {
     try {
       const res = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/sync/snapshot`, {
         method: "POST",
         body: "{}",
       });
-      showToast(`已写入孤儿引用 ${res.ref} (${res.commit.slice(0, 8)})，main 零污染`);
+      showToast(`已写入专属通道 ${res.ref} (${res.commit.slice(0, 8)})，main 零污染`);
       await loadProject(state.currentKey);
     } catch (err) {
       showToast(`快照失败：${err.message}`);
@@ -986,6 +1146,71 @@ function bindEvents() {
       );
       showToast("队列状态已更新");
       await loadProject(state.currentKey);
+    }
+
+    const pdiffBtn = e.target.closest("[data-pdiff]");
+    if (pdiffBtn) {
+      try {
+        const res = await api(
+          `/api/projects/${encodeURIComponent(state.currentKey)}/sync/digest?peer=${encodeURIComponent(pdiffBtn.dataset.pdiff)}&fetch=1&mark_seen=1`
+        );
+        renderDigestDiffBox(res);
+        showToast(`已对比 ${pdiffBtn.dataset.pdiff} 相对上次的增量进展`);
+      } catch (err) {
+        showToast(`对比失败：${err.message}`);
+      }
+    }
+
+    const paskBtn = e.target.closest("[data-pask]");
+    if (paskBtn) {
+      const toPeer = paskBtn.dataset.pask;
+      const toName = paskBtn.dataset.pname || toPeer;
+      const subj = prompt(`向 ${toName} 的对外 AI 总监提问（标题）：`, "");
+      if (!subj) return;
+      const body = prompt(`具体问题内容（将自动投递到对方对外总监代理，最多 2 轮熔断）：`, subj);
+      if (!body) return;
+      try {
+        await api(`/api/projects/${encodeURIComponent(state.currentKey)}/sync/tickets`, {
+          method: "POST",
+          body: JSON.stringify({ to_peer: toPeer, subject: subj, body }),
+        });
+        showToast(`已创建跨同事工单给 ${toName}（点「推送我的状态」同步到远端）`);
+        await loadProject(state.currentKey);
+      } catch (err) {
+        showToast(`发起工单失败：${err.message}`);
+      }
+    }
+
+    const qrepBtn = e.target.closest("[data-qreply]");
+    if (qrepBtn) {
+      const qid = qrepBtn.dataset.qreply;
+      const body = prompt(`回复工单 ${qid}（请确认内容准确后再发送）：`, "");
+      if (!body) return;
+      try {
+        const res = await api(
+          `/api/projects/${encodeURIComponent(state.currentKey)}/sync/tickets/${encodeURIComponent(qid)}/reply`,
+          { method: "POST", body: JSON.stringify({ body }) }
+        );
+        showToast(res.fused ? `已触达 L2 轮数上限，工单 ${qid} 已升级由双方本人拍板` : `工单 ${qid} 已回复`);
+        await loadProject(state.currentKey);
+      } catch (err) {
+        showToast(`回复失败：${err.message}`);
+      }
+    }
+
+    const qclsBtn = e.target.closest("[data-qclose]");
+    if (qclsBtn) {
+      const qid = qclsBtn.dataset.qclose;
+      try {
+        await api(
+          `/api/projects/${encodeURIComponent(state.currentKey)}/sync/tickets/${encodeURIComponent(qid)}/close`,
+          { method: "POST", body: "{}" }
+        );
+        showToast(`工单 ${qid} 已结案`);
+        await loadProject(state.currentKey);
+      } catch (err) {
+        showToast(`结案失败：${err.message}`);
+      }
     }
   });
 

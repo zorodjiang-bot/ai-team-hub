@@ -133,17 +133,47 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "team_sync",
-        "description": "Multi-developer team sync & shared interface contracts (`status`, `snapshot`, `pull`, `push`, `peer`, `list_contracts`, `upsert_contract`). Uses orphan ref `refs/ai-team/sync` without polluting main.",
+        "description": "Multi-developer per-peer sync (`refs/ai-team/peers/<slug>`), Director Digest diff, tracked-file collision radar, cross-colleague Director tickets, and shared contracts (`status`, `snapshot`, `pull`, `push`, `peer`, `profile`, `digest`, `ask`, `reply`, `close`, `tickets`, `list_contracts`, `upsert_contract`). Zero main branch pollution.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "project": {"type": "string"},
                 "action": {
                     "type": "string",
-                    "enum": ["status", "snapshot", "pull", "push", "peer", "list_contracts", "upsert_contract"],
+                    "enum": [
+                        "status",
+                        "snapshot",
+                        "pull",
+                        "push",
+                        "peer",
+                        "profile",
+                        "digest",
+                        "ask",
+                        "reply",
+                        "close",
+                        "tickets",
+                        "list_contracts",
+                        "upsert_contract",
+                    ],
                 },
-                "remote": {"type": "string", "description": "Git remote name for pull/push (default origin)."},
+                "remote": {"type": "string", "description": "Git remote name for pull/push/digest (default origin)."},
                 "peer_url": {"type": "string", "description": "Colleague LAN Web Cockpit URL for peer sync."},
+                "peer": {"type": "string", "description": "Colleague peer_slug, owner_name, or Director name for digest/ask."},
+                "ai_note": {"type": "string", "description": "Optional 1-2 line Director note included in snapshot/push digest."},
+                "owner_name": {"type": "string", "description": "Human display name for profile update."},
+                "peer_slug": {"type": "string", "description": "Personal Git ref slug for profile update."},
+                "director_role_id": {"type": "string", "description": "Local role_id acting as external AI Director proxy."},
+                "auto_fetch_on_session_start": {"type": "boolean"},
+                "auto_push_on_commit": {"type": "boolean"},
+                "fetch_remote": {"type": "boolean", "description": "For digest: pull remote refs/ai-team/peers/* before diffing (default true)."},
+                "mark_seen": {"type": "boolean", "description": "For digest: advance local last-seen cursor (default true)."},
+                "ticket_id": {"type": "string", "description": "Ticket ID (Q-xxxx) for reply/close."},
+                "subject": {"type": "string", "description": "Ticket subject for ask."},
+                "body": {"type": "string", "description": "Question or answer text for ask/reply."},
+                "evidence": {"type": "string", "description": "Optional commit/file evidence for ask/reply."},
+                "note": {"type": "string", "description": "Optional closing note."},
+                "include_closed": {"type": "boolean", "description": "For tickets: include closed tickets."},
+                "auto_push": {"type": "boolean", "description": "For ask/reply/close: immediately push personal peer ref to remote."},
                 "name": {"type": "string", "description": "Contract name for upsert_contract."},
                 "role_id": {"type": "string", "description": "Contract owner role."},
                 "version": {"type": "string"},
@@ -163,6 +193,7 @@ def _compact_status(project: str, include_worktrees: bool = True) -> dict[str, A
     pkey = bundle["project_key"]
     tinfo = task_engine.list_tasks(project)
     contracts = team_sync.load_contracts(pkey)
+    sync_st = team_sync.git_sync_status(project)
     roles_brief = []
     for r in bundle["roles"]:
         rt = r["runtime"]
@@ -192,6 +223,13 @@ def _compact_status(project: str, include_worktrees: bool = True) -> dict[str, A
         "summary": bundle["summary"],
         "task_summary": tinfo["summary"],
         "contract_count": len(contracts),
+        "peer_sync": {
+            "local_peer": sync_st["local_peer"],
+            "local_ref": sync_st["local_ref"],
+            "peer_count": len(sync_st["peers"]),
+            "ticket_summary": sync_st["ticket_summary"],
+            "file_collisions": sync_st["file_collisions"],
+        },
         "pending_actions": [a for a in bundle["pending_actions"] if a.get("status") == "pending"],
         "roles": roles_brief,
     }
@@ -313,16 +351,68 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
 
     if name == "team_sync":
         act = str(args["action"]).lower()
+        remote = str(args.get("remote") or "origin")
         if act == "status":
             return team_sync.git_sync_status(project)
         if act == "snapshot":
-            return team_sync.git_sync_snapshot(project)
+            return team_sync.git_sync_snapshot(project, ai_note=str(args.get("ai_note") or ""))
         if act == "pull":
-            return team_sync.git_sync_remote(project, remote=str(args.get("remote") or "origin"), push=False)
+            return team_sync.git_sync_remote(project, remote=remote, push=False)
         if act == "push":
-            return team_sync.git_sync_remote(project, remote=str(args.get("remote") or "origin"), push=True)
+            return team_sync.git_sync_remote(project, remote=remote, push=True, ai_note=str(args.get("ai_note") or ""))
         if act == "peer":
             return team_sync.sync_with_peer_url(project, str(args.get("peer_url") or ""))
+        if act == "profile":
+            if any(k in args for k in ("owner_name", "peer_slug", "director_role_id", "auto_fetch_on_session_start", "auto_push_on_commit")):
+                return {
+                    "ok": True,
+                    "profile": team_sync.save_peer_profile(
+                        project,
+                        owner_name=args.get("owner_name"),
+                        peer_slug=args.get("peer_slug"),
+                        director_role_id=args.get("director_role_id"),
+                        auto_fetch_on_session_start=args.get("auto_fetch_on_session_start"),
+                        auto_push_on_commit=args.get("auto_push_on_commit"),
+                    ),
+                }
+            return {"ok": True, "profile": team_sync.load_peer_profile(project)}
+        if act == "digest":
+            return team_sync.compute_peer_digest_diff(
+                project,
+                peer_query=str(args.get("peer") or ""),
+                mark_seen=bool(args.get("mark_seen", True)),
+                fetch_remote=bool(args.get("fetch_remote", True)),
+                remote=remote,
+            )
+        if act == "ask":
+            tk = team_sync.create_ticket(
+                project,
+                to_peer=str(args.get("peer") or ""),
+                subject=str(args.get("subject") or ""),
+                body=str(args.get("body") or ""),
+                evidence=str(args.get("evidence") or ""),
+            )
+            push_res = None
+            if args.get("auto_push"):
+                push_res = team_sync.git_sync_remote(project, remote=remote, push=True)
+            return {"ok": True, "ticket": tk, "push": push_res}
+        if act == "reply":
+            res = team_sync.reply_ticket(
+                project,
+                str(args.get("ticket_id") or ""),
+                body=str(args.get("body") or ""),
+                evidence=str(args.get("evidence") or ""),
+            )
+            if args.get("auto_push"):
+                res["push"] = team_sync.git_sync_remote(project, remote=remote, push=True)
+            return res
+        if act == "close":
+            res = team_sync.close_ticket(project, str(args.get("ticket_id") or ""), note=str(args.get("note") or ""))
+            if args.get("auto_push"):
+                res["push"] = team_sync.git_sync_remote(project, remote=remote, push=True)
+            return res
+        if act == "tickets":
+            return team_sync.list_tickets(project, include_closed=bool(args.get("include_closed", False)))
         if act == "list_contracts":
             cfg = core.load_team_config(project)
             return {"contracts": team_sync.load_contracts(cfg["project_key"])}
@@ -378,6 +468,22 @@ def _list_resources() -> list[dict[str, Any]]:
                 "description": "Shared cross-role & cross-developer interface contracts.",
             }
         )
+        res.append(
+            {
+                "uri": f"team://project/{pkey}/digest",
+                "name": f"{meta.get('name', pkey)} · Colleague Director Digest",
+                "mimeType": "application/json",
+                "description": "Incremental colleague progress diff & tracked-file collision radar (local cache).",
+            }
+        )
+        res.append(
+            {
+                "uri": f"team://project/{pkey}/tickets",
+                "name": f"{meta.get('name', pkey)} · Cross-Colleague Tickets",
+                "mimeType": "application/json",
+                "description": "Async cross-colleague Director Q&A tickets with L2 fuse.",
+            }
+        )
     return res
 
 
@@ -401,6 +507,12 @@ def _read_resource(uri: str) -> dict[str, Any]:
             return {"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, indent=2)}
         if parts[2] == "contracts":
             data = {"contracts": team_sync.load_contracts(pkey)}
+            return {"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, indent=2)}
+        if parts[2] == "digest":
+            data = team_sync.compute_peer_digest_diff(root, mark_seen=False, fetch_remote=False)
+            return {"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, indent=2)}
+        if parts[2] == "tickets":
+            data = team_sync.list_tickets(root, include_closed=False)
             return {"uri": uri, "mimeType": "application/json", "text": json.dumps(data, ensure_ascii=False, indent=2)}
         if len(parts) >= 5 and parts[2] == "role" and parts[4] == "doc":
             rid = parts[3]

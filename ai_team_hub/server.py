@@ -45,6 +45,7 @@ def _build_full_project_view(root: Path) -> dict[str, Any]:
     unread_count = sum(1 for m in inboxes if not m.get("acked"))
     contracts = team_sync.load_contracts(pkey)
     sync_status = team_sync.git_sync_status(root)
+    sync_tickets = team_sync.list_tickets(root, include_closed=False)
 
     for r in bundle["roles"]:
         r["worktree_status"] = wt["by_role"].get(r["role_id"])
@@ -54,6 +55,9 @@ def _build_full_project_view(root: Path) -> dict[str, Any]:
     bundle["task_summary"] = t_info["summary"]
     bundle["contracts"] = contracts
     bundle["sync_status"] = sync_status
+    bundle["peer_profile"] = sync_status.get("profile", {})
+    bundle["sync_tickets"] = sync_tickets.get("tickets", [])
+    bundle["sync_ticket_summary"] = sync_tickets.get("summary", {})
     bundle["inboxes"] = inboxes[:40]
     bundle["summary"]["ready_task_count"] = t_info["summary"].get("ready", 0)
     bundle["summary"]["blocked_task_count"] = t_info["summary"].get("blocked", 0)
@@ -61,6 +65,8 @@ def _build_full_project_view(root: Path) -> dict[str, Any]:
     bundle["summary"]["worktree_count"] = wt["summary"].get("total", 0)
     bundle["summary"]["dirty_worktree_count"] = wt["summary"].get("dirty_worktrees", 0)
     bundle["summary"]["contract_count"] = len(contracts)
+    bundle["summary"]["open_peer_tickets"] = sync_tickets.get("summary", {}).get("open_for_me", 0)
+    bundle["summary"]["file_collision_count"] = len(sync_status.get("file_collisions") or [])
     bundle["client_configs"] = hooks.render_client_configs()
     return bundle
 
@@ -180,6 +186,32 @@ class TeamHubHandler(BaseHTTPRequestHandler):
             if m_sync:
                 root = _resolve_project_by_key(m_sync[0])
                 self._send_json(team_sync.git_sync_status(root))
+                return
+
+            m_sprof = _match(path, r"^/api/projects/([^/]+)/sync/profile$")
+            if m_sprof:
+                root = _resolve_project_by_key(m_sprof[0])
+                self._send_json(team_sync.load_peer_profile(root))
+                return
+
+            m_sdig = _match(path, r"^/api/projects/([^/]+)/sync/digest$")
+            if m_sdig:
+                root = _resolve_project_by_key(m_sdig[0])
+                peer_q = (qs.get("peer") or [""])[0]
+                fetch_flag = ((qs.get("fetch") or [""])[0]).lower() in ("1", "true", "yes")
+                mark_flag = ((qs.get("mark_seen") or ["1"])[0]).lower() not in ("0", "false", "no")
+                self._send_json(
+                    team_sync.compute_peer_digest_diff(
+                        root, peer_query=peer_q, mark_seen=mark_flag, fetch_remote=fetch_flag
+                    )
+                )
+                return
+
+            m_stks = _match(path, r"^/api/projects/([^/]+)/sync/tickets$")
+            if m_stks:
+                root = _resolve_project_by_key(m_stks[0])
+                inc_closed = ((qs.get("all") or [""])[0]).lower() in ("1", "true", "yes")
+                self._send_json(team_sync.list_tickets(root, include_closed=inc_closed))
                 return
 
             m_inbox = _match(path, r"^/api/projects/([^/]+)/inbox$")
@@ -323,7 +355,65 @@ class TeamHubHandler(BaseHTTPRequestHandler):
             m_snap = _match(path, r"^/api/projects/([^/]+)/sync/snapshot$")
             if m_snap:
                 root = _resolve_project_by_key(m_snap[0])
-                self._send_json(team_sync.git_sync_snapshot(root))
+                self._send_json(team_sync.git_sync_snapshot(root, ai_note=str(body.get("ai_note") or "")))
+                return
+
+            m_spull = _match(path, r"^/api/projects/([^/]+)/sync/pull$")
+            if m_spull:
+                root = _resolve_project_by_key(m_spull[0])
+                self._send_json(team_sync.git_sync_remote(root, remote=str(body.get("remote") or "origin"), push=False))
+                return
+
+            m_spush = _match(path, r"^/api/projects/([^/]+)/sync/push$")
+            if m_spush:
+                root = _resolve_project_by_key(m_spush[0])
+                self._send_json(
+                    team_sync.git_sync_remote(
+                        root,
+                        remote=str(body.get("remote") or "origin"),
+                        push=True,
+                        ai_note=str(body.get("ai_note") or ""),
+                    )
+                )
+                return
+
+            m_stks_new = _match(path, r"^/api/projects/([^/]+)/sync/tickets$")
+            if m_stks_new:
+                root = _resolve_project_by_key(m_stks_new[0])
+                tk = team_sync.create_ticket(
+                    root,
+                    to_peer=str(body.get("to_peer") or ""),
+                    subject=str(body.get("subject") or ""),
+                    body=str(body.get("body") or ""),
+                    evidence=str(body.get("evidence") or ""),
+                )
+                push_res = None
+                if body.get("auto_push"):
+                    push_res = team_sync.git_sync_remote(root, remote=str(body.get("remote") or "origin"), push=True)
+                self._send_json({"ok": True, "ticket": tk, "push": push_res}, status=201)
+                return
+
+            m_stks_rep = _match(path, r"^/api/projects/([^/]+)/sync/tickets/([^/]+)/reply$")
+            if m_stks_rep:
+                root = _resolve_project_by_key(m_stks_rep[0])
+                res = team_sync.reply_ticket(
+                    root,
+                    m_stks_rep[1],
+                    body=str(body.get("body") or ""),
+                    evidence=str(body.get("evidence") or ""),
+                )
+                if body.get("auto_push"):
+                    res["push"] = team_sync.git_sync_remote(root, remote=str(body.get("remote") or "origin"), push=True)
+                self._send_json(res)
+                return
+
+            m_stks_cls = _match(path, r"^/api/projects/([^/]+)/sync/tickets/([^/]+)/close$")
+            if m_stks_cls:
+                root = _resolve_project_by_key(m_stks_cls[0])
+                res = team_sync.close_ticket(root, m_stks_cls[1], note=str(body.get("note") or ""))
+                if body.get("auto_push"):
+                    res["push"] = team_sync.git_sync_remote(root, remote=str(body.get("remote") or "origin"), push=True)
+                self._send_json(res)
                 return
 
             m_exch = _match(path, r"^/api/projects/([^/]+)/sync/exchange$")
@@ -432,6 +522,20 @@ class TeamHubHandler(BaseHTTPRequestHandler):
                 core.save_team_config(root, cfg)
                 core.append_event(pkey, kind="config", source="ui", target="team", summary="更新前台分诊与团队协作规则")
                 self._send_json({"ok": True, "config": cfg})
+                return
+
+            m_sprof = _match(path, r"^/api/projects/([^/]+)/sync/profile$")
+            if m_sprof:
+                root = _resolve_project_by_key(m_sprof[0])
+                prof = team_sync.save_peer_profile(
+                    root,
+                    owner_name=body.get("owner_name"),
+                    peer_slug=body.get("peer_slug"),
+                    director_role_id=body.get("director_role_id"),
+                    auto_fetch_on_session_start=body.get("auto_fetch_on_session_start"),
+                    auto_push_on_commit=body.get("auto_push_on_commit"),
+                )
+                self._send_json({"ok": True, "profile": prof})
                 return
 
             m_role = _match(path, r"^/api/projects/([^/]+)/roles/([^/]+)$")
