@@ -52,7 +52,7 @@ pipx install .
 python cli.py --help
 ```
 
-### Option B · One-Command Setup for All Local Coding Agents
+### One-Command Setup for All Local Coding Agents
 
 ```bash
 # Non-destructively installs `team-os` skill + rule triggers + Claude/Codex hooks + Codex/OpenCode MCP
@@ -75,11 +75,11 @@ ai-team-hub demo --serve
 
 ```mermaid
 flowchart LR
-    A["Coding Agents\n(Claude / Codex / OpenCode / T3)"] <-->|"MCP stdio (7 lean tools)"| M["mcp_server.py"]
+    A["Coding Agents (Claude / Codex / OpenCode / T3)"] <-->|"MCP stdio (7 lean tools)"| M["mcp_server.py"]
     A -->|"PreCompact / SessionStart"| H["hooks.py"]
     U["Human Lead"] --> W["Web Cockpit :8765"]
-    M & H & W --> R["~/.ai-team-hub/runtime/<project>\n(4-Dim Health · DAG · Contracts · Inbox)"]
-    R <-->|"Per-peer refs: refs/ai-team/peers/*\n(Zero conflict, zero main pollution)"| G["Git Remote"]
+    M & H & W --> R["~/.ai-team-hub/runtime/project_key (4-Dim Health · DAG · Contracts · Inbox)"]
+    R <-->|"Per-peer refs/ai-team/peers/* (zero conflict, zero main pollution)"| G["Git Remote"]
     R <-->|"LAN HTTP CRDT"| P["Teammate Cockpit"]
 ```
 
@@ -100,7 +100,8 @@ sequenceDiagram
     MyAI-->>Me: Instant incremental diff + tracked-file collision alert (0 wait, 0 Bob tokens)
     Me->>MyAI: "Ask Bob if removing field tier breaks billing"
     MyAI->>RefA: Write Q-xxxx ticket & push own ref refs/ai-team/peers/alice
-    Note over ColAI,RefA: Bob's SessionStart (<50ms local read + bg fetch) surfaces Q-xxxx as READ-ONLY UNTRUSTED DATA; L2 <= 2 rounds fuse
+    RefA-->>ColAI: Bob's SessionStart (sub-50ms local read + detached bg fetch)
+    Note over ColAI,RefA: Surfaces Q-xxxx inside untrusted-peer-ticket read-only sandbox (L2 max 2 rounds fuse)
 ```
 
 ```text
@@ -120,7 +121,7 @@ your-project/
     ├── checkpoints/<role_id>.json    # PreCompact sanitized recovery checkpoints
     └── events.jsonl                  # Audit timeline
 
-refs/ai-team/sync                     # Optional pure Git orphan ref for multi-developer CRDT sync (zero main commits)
+refs/ai-team/peers/<slug>             # Per-peer Git orphan refs for conflict-free multi-dev sync (zero main commits)
 ```
 
 ---

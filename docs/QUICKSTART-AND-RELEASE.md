@@ -7,22 +7,22 @@
 ```mermaid
 flowchart TB
     User["开发者 / 团队成员"] --> Cockpit["Web 研发驾驶舱 (localhost:8765)"]
-    User --> Agents["任意 Coding Agent\n(T3 Code / Claude Code / Codex / OpenCode / Cursor)"]
+    User --> Agents["任意 Coding Agent (T3 Code / Claude Code / Codex / OpenCode / Cursor)"]
 
     Agents -->|"MCP stdio (7个低Token工具)"| MCP["ai_team_hub.mcp_server"]
-    Agents -->|"PreCompact / SessionStart"| Hooks["ai_team_hub.hooks\n(防压缩失忆检查点)"]
+    Agents -->|"PreCompact / SessionStart"| Hooks["ai_team_hub.hooks (防压缩失忆检查点)"]
     Agents -->|"按需加载协议"| Skill["team-os SKILL.md"]
 
-    MCP --> Core["共享运行时内核\n(~/.ai-team-hub/runtime/<project_key>/)"]
+    MCP --> Core["共享运行时内核 (~/.ai-team-hub/runtime/project_key/)"]
     Hooks --> Core
     Cockpit --> Core
 
     Core --> State["四维上下文健康度 & 岗位状态"]
-    Core --> DAG["跨岗位 DAG 任务依赖图\n(哈希ID · 防环 · 自动解锁)"]
+    Core --> DAG["跨岗位 DAG 任务依赖图 (哈希ID · 防环 · 自动解锁)"]
     Core --> Contracts["共享接口契约 (Contracts)"]
     Core --> Radar["只读 Git Worktree 雷达"]
 
-    Core <-->|"通道A: Git孤儿引用 refs/ai-team/sync\n(零污染 main)"| GitRemote["Git 远端 (GitHub / GitLab)"]
+    Core <-->|"通道A: 每人独占 Git 孤儿引用 refs/ai-team/peers/* (零污染 main)"| GitRemote["Git 远端 (GitHub / GitLab)"]
     Core <-->|"通道B: 局域网 HTTP 双向 CRDT"| Peer["同事局域网驾驶舱"]
 ```
 

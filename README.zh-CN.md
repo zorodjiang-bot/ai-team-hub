@@ -24,11 +24,11 @@
 
 ```mermaid
 flowchart LR
-    A["任意 Coding Agent\n(T3 / Claude / Codex / OpenCode)"] <-->|"MCP stdio (7个低Token工具)"| M["mcp_server.py"]
+    A["任意 Coding Agent (T3 / Claude / Codex / OpenCode)"] <-->|"MCP stdio (7个低Token工具)"| M["mcp_server.py"]
     A -->|"PreCompact / SessionStart"| H["hooks.py"]
     U["项目负责人"] --> W["Web 研发驾驶舱 :8765"]
-    M & H & W --> R["~/.ai-team-hub/runtime/<project>\n(四维健康 · DAG · 契约 · 信箱)"]
-    R <-->|"每人独占隐藏 Ref refs/ai-team/peers/*\n(0 推送冲突 · 零污染 main)"| G["Git 远端"]
+    M & H & W --> R["~/.ai-team-hub/runtime/project_key (四维健康 · DAG · 契约 · 信箱)"]
+    R <-->|"每人独占隐藏 Ref refs/ai-team/peers/* (0 冲突 · 零污染 main)"| G["Git 远端"]
     R <-->|"局域网 HTTP 双向 CRDT"| P["同事驾驶舱"]
 ```
 
