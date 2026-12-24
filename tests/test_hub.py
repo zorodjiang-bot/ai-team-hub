@@ -923,6 +923,87 @@ class TestAITeamHubV21(unittest.TestCase):
             self.assertIn("serve --app", meta["args"])
             self.assertTrue(meta["icon"].lower().endswith("app_icon.ico,0"))
 
+    def test_v25_role_star_watchlist_and_inbox_ack_all(self) -> None:
+        """Verify runtime-only role watchlist starring (zero team.json mutation) and scoped/global inbox ack-all."""
+        from ai_team_hub import server as hub_server
+
+        self.core.init_project_team(self.proj_dir, name="StarHubApp", template="quant-research")
+        cfg = self.core.load_team_config(self.proj_dir)
+        pkey = cfg["project_key"]
+        team_json = self.proj_dir / ".ai-team" / "team.json"
+        team_before = team_json.read_bytes()
+
+        # Seed unread inbox messages across two distinct roles
+        self.core.send_inbox_message(self.proj_dir, to_role="data-lead", from_role="tech-director", subject="S1", body="B1")
+        self.core.send_inbox_message(self.proj_dir, to_role="data-lead", from_role="qa-verifier", subject="S2", body="B2")
+        self.core.send_inbox_message(self.proj_dir, to_role="qa-verifier", from_role="tech-director", subject="S3", body="B3")
+
+        srv = hub_server.build_server(host="127.0.0.1", port=0)
+        t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        t.start()
+        try:
+            base = f"http://127.0.0.1:{srv.server_port}"
+
+            def _post(path: str, payload: dict):
+                req = urllib.request.Request(
+                    f"{base}{path}",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+
+            def _get(path: str):
+                with urllib.request.urlopen(f"{base}{path}", timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+
+            # 1. Star a role via API -> stored in runtime state, zero team.json mutation
+            st_code, star_res = _post(f"/api/projects/{pkey}/roles/data-lead/star", {"starred": True})
+            self.assertEqual(st_code, 200)
+            self.assertTrue(star_res["ok"] and star_res["starred"])
+            self.assertEqual(team_json.read_bytes(), team_before)
+
+            _, proj = _get(f"/api/projects/{pkey}")
+            self.assertEqual(proj["summary"]["starred_count"], 1)
+            data_role = next(r for r in proj["roles"] if r["role_id"] == "data-lead")
+            self.assertTrue(data_role["runtime"]["starred"])
+
+            # 2. Unknown role returns HTTP 404
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                _post(f"/api/projects/{pkey}/roles/no-such-role/star", {"starred": True})
+            self.assertEqual(ctx.exception.code, 404)
+
+            # 3. Unstar clears runtime flag cleanly
+            st_code, unstar_res = _post(f"/api/projects/{pkey}/roles/data-lead/star", {"starred": False})
+            self.assertEqual(st_code, 200)
+            self.assertFalse(unstar_res["starred"])
+            _, proj2 = _get(f"/api/projects/{pkey}")
+            self.assertEqual(proj2["summary"]["starred_count"], 0)
+
+            # 4. Scoped ack-all marks only data-lead messages read
+            st_code, ack_one = _post(f"/api/projects/{pkey}/inbox/ack-all", {"role_id": "data-lead"})
+            self.assertEqual(st_code, 200)
+            self.assertEqual(ack_one["acked_count"], 2)
+            remaining = self.core.list_all_inboxes(pkey, unread_only=True)
+            self.assertEqual(len(remaining), 1)
+            self.assertEqual(remaining[0]["to_role"], "qa-verifier")
+
+            # 5. Global ack-all clears remaining unread messages
+            st_code, ack_all = _post(f"/api/projects/{pkey}/inbox/ack-all", {"role_id": ""})
+            self.assertEqual(st_code, 200)
+            self.assertEqual(ack_all["acked_count"], 1)
+            self.assertEqual(self.core.list_all_inboxes(pkey, unread_only=True), [])
+
+            # 6. Path-traversal role_id rejected cleanly with HTTP 400
+            with self.assertRaises(urllib.error.HTTPError) as ctx2:
+                _post(f"/api/projects/{pkey}/inbox/ack-all", {"role_id": "../escape"})
+            self.assertEqual(ctx2.exception.code, 400)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=3)
+
 
 if __name__ == "__main__":
     unittest.main()

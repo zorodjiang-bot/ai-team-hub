@@ -478,6 +478,21 @@ class TeamHubHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, "message": msg})
                 return
 
+            m_ack_all = _match(path, r"^/api/projects/([^/]+)/inbox/ack-all$")
+            if m_ack_all:
+                root = _resolve_project_by_key(m_ack_all[0])
+                rid = str(body.get("role_id") or "").strip() or None
+                acked = core.ack_all_inbox_messages(root, role_id=rid)
+                self._send_json({"ok": True, "acked_count": acked})
+                return
+
+            m_star = _match(path, r"^/api/projects/([^/]+)/roles/([^/]+)/star$")
+            if m_star:
+                root = _resolve_project_by_key(m_star[0])
+                res = core.set_role_starred(root, role_id=m_star[1], starred=bool(body.get("starred")))
+                self._send_json({"ok": True, **res})
+                return
+
             m_tpl_im = _match(path, r"^/api/projects/([^/]+)/template/import$")
             if m_tpl_im:
                 root = _resolve_project_by_key(m_tpl_im[0])

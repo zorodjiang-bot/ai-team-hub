@@ -21,7 +21,10 @@ const VIEW_META = {
   },
 };
 
-const urlTab = new URLSearchParams(window.location.search).get("tab");
+const urlParams = new URLSearchParams(window.location.search);
+const urlTab = urlParams.get("tab");
+const urlTaskView = urlParams.get("task_view");
+const urlOpsSubTab = urlParams.get("ops_subtab");
 const state = {
   hub: null,
   currentKey: null,
@@ -32,16 +35,53 @@ const state = {
   completingTaskId: null,
   replyingTicketId: null,
   activeCfgTab: "claude_cli_cmd",
+  roleFilter: "all",
   taskRoleFilter: "",
+  taskStatusFilter: "all",
+  taskSearch: "",
+  taskViewMode: urlTaskView === "list" ? "list" : (urlTaskView === "board" || urlTaskView === "kanban") ? "board" : (localStorage.getItem("ath_task_view") || "list"),
+  taskCollapsedGroups: { done: true },
+  activeOpsSubTab: ["inbox", "events", "setup"].includes(urlOpsSubTab) ? urlOpsSubTab : (localStorage.getItem("ath_ops_subtab") || "inbox"),
+  inboxFilter: "unread",
+  inboxRoleFilter: "",
+  selectedInboxId: null,
+  eventKindFilter: "all",
+};
+
+const CATEGORY_SVGS = {
+  lead: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 19 6 19 14 12 18 5 14 5 6 12 2"/><circle cx="12" cy="10" r="2.2"/><path d="M5 20h14"/></svg>`,
+  data: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>`,
+  dev: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>`,
+  research: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
+  qa: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>`,
+  ops: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v4"/><path d="M12 12l4-4"/><circle cx="12" cy="12" r="2"/></svg>`,
+  explore: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15 9 22 12 15 15 12 22 9 15 2 12 9 9 12 2"/></svg>`,
 };
 
 const $ = (id) => document.getElementById(id);
 
 function initTheme() {
+  const urlTheme = urlParams.get("theme");
+  if (urlTheme === "light" || urlTheme === "dark") {
+    document.documentElement.dataset.theme = urlTheme;
+    return;
+  }
   const saved = localStorage.getItem("ath_theme");
   if (saved === "light" || saved === "dark") {
     document.documentElement.dataset.theme = saved;
   }
+}
+
+function normalizeDisplayText(raw) {
+  return String(raw ?? "").replace(/\\n/g, "\n").trim();
+}
+
+function formatShortTime(isoStr) {
+  if (!isoStr) return "-";
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return String(isoStr).slice(0, 16);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function showToast(msg) {
@@ -213,80 +253,239 @@ function renderWorktreeChip(wt) {
   `;
 }
 
+function getRoleWorkload(roleId) {
+  const tasks = state.bundle?.tasks || [];
+  const inboxes = state.bundle?.inboxes || [];
+  let inProg = 0;
+  let ready = 0;
+  let blocked = 0;
+  for (const t of tasks) {
+    if (t.owner_role !== roleId) continue;
+    if (t.effective_status === "in_progress") inProg += 1;
+    else if (t.effective_status === "ready") ready += 1;
+    else if (t.effective_status === "blocked") blocked += 1;
+  }
+  const unread = inboxes.filter((m) => m.to_role === roleId && !m.acked).length;
+  return { inProg, ready, blocked, unread };
+}
+
+function isDirectorRole(r) {
+  const fb = state.bundle?.config?.triage?.fallback_role_id || "";
+  return r.category === "lead" || (fb && r.role_id === fb);
+}
+
 function renderRoleCard(r) {
-  const cat = state.bundle.categories[r.category] || { label: r.category, color: "#5e6ad2" };
+  const catKey = state.bundle.categories[r.category] ? r.category : "dev";
+  const cat = state.bundle.categories[catKey] || { label: r.category };
   const rt = r.runtime;
   const h = r.health;
   const eff = h.effective_budget || r.handoff_budget;
   const url = extractThreadUrl(rt.thread_link);
-  const kws = (r.routing_keywords || []).slice(0, 5).join(" · ");
   const reasons = (h.trigger_reasons || []).join("；");
+  const isDirector = isDirectorRole(r) && r.tenure === "permanent";
+  const isStarred = !!rt.starred;
+  const needsHandoff = h.level === "red" || h.level === "yellow";
+  const glyph = CATEGORY_SVGS[catKey] || CATEGORY_SVGS.dev;
+  const wl = getRoleWorkload(r.role_id);
 
-  return `
-    <article class="role-card ${rt.status === "retired" ? "retired" : ""}">
-      <div class="role-top">
-        <div style="min-width:0">
-          <div class="role-title-row">
-            <span class="dot dot-${h.level}"></span>
-            <span class="role-title">${escapeHtml(rt.live_title)}</span>
-            ${r.pinned ? `<span class="pin-icon" title="置顶核心入口">★</span>` : ""}
-          </div>
-          <div class="meta-tags mt-sm">
-            <span class="pill" style="border-color:${cat.color}44;color:${cat.color}">${escapeHtml(cat.label)}</span>
-            <span class="pill">${escapeHtml(h.label)} · ${escapeHtml(h.tier_label || "1M")}</span>
-            ${rt.compaction_count > 0 ? `<span class="pill pill-warn">压缩 ×${rt.compaction_count}</span>` : ""}
-            ${rt.transcript_kb > 0 ? `<span class="pill mono">${rt.transcript_kb}KB</span>` : ""}
-          </div>
-        </div>
-        <span class="meta-chip mono">${escapeHtml(r.role_id)}</span>
+  // Unified concise status pill (zero duplicate redundant alert banners)
+  let statusText = `${h.label}`;
+  if (h.level === "red") {
+    statusText = rt.compaction_count > 0 ? `建议换班 · 压缩×${rt.compaction_count}` : "建议换班";
+  } else if (h.level === "yellow") {
+    statusText = rt.compaction_count > 0 ? `接近阈值 · 压缩×${rt.compaction_count}` : "接近阈值";
+  } else if (h.level === "green") {
+    statusText = `健康 · ${h.tier_label || "1M"}`;
+  }
+
+  const workloadChips = [
+    wl.inProg ? `<span class="work-chip work-chip-accent">进行中 ${wl.inProg}</span>` : "",
+    wl.ready ? `<span class="work-chip">待领 ${wl.ready}</span>` : "",
+    wl.blocked ? `<span class="work-chip">阻塞 ${wl.blocked}</span>` : "",
+    wl.unread ? `<span class="work-chip work-chip-hot">未读信箱 ${wl.unread}</span>` : "",
+  ].filter(Boolean).join("");
+
+  const focusContent = rt.summary
+    ? normalizeDisplayText(rt.summary)
+    : (r.deliverable_goal ? normalizeDisplayText(r.deliverable_goal) : normalizeDisplayText(r.mission));
+  const focusLabel = rt.summary ? "当前进展" : (r.deliverable_goal ? "交付目标" : "岗位职责");
+
+  const metersHtml = `
+    <div class="meters">
+      <div>
+        <div class="meter-label"><span>交互密度</span><span>${rt.item_count} / ${eff.max_items}</span></div>
+        <div class="bar"><div class="bar-fill fill-${h.level}" style="width:${Math.min(100, h.item_pct)}%"></div></div>
       </div>
-
-      <p class="role-mission" title="${escapeHtml(r.mission)}">${escapeHtml(r.mission)}</p>
-      ${renderWorktreeChip(r.worktree_status)}
-      ${reasons ? `<div class="reason-strip reason-${h.level}"><strong>换班信号：</strong>${escapeHtml(reasons)}</div>` : ""}
-      ${r.deliverable_goal ? `<div class="role-summary"><strong>交付目标：</strong>${escapeHtml(r.deliverable_goal)}</div>` : ""}
-      ${rt.summary ? `<div class="role-summary"><strong>当前进展：</strong>${escapeHtml(rt.summary)}</div>` : ""}
-
-      <div class="meters">
-        <div>
-          <div class="meter-label"><span>交互密度</span><span>${rt.item_count} / ${eff.max_items}</span></div>
-          <div class="bar"><div class="bar-fill fill-${h.level}" style="width:${h.item_pct}%"></div></div>
-        </div>
-        <div>
-          <div class="meter-label"><span>对话轮数</span><span>${rt.run_count} / ${eff.max_runs}</span></div>
-          <div class="bar"><div class="bar-fill fill-${h.level}" style="width:${h.run_pct}%"></div></div>
-        </div>
+      <div>
+        <div class="meter-label"><span>对话轮数</span><span>${rt.run_count} / ${eff.max_runs}</span></div>
+        <div class="bar"><div class="bar-fill fill-${h.level}" style="width:${Math.min(100, h.run_pct)}%"></div></div>
       </div>
+    </div>
+  `;
 
-      <div class="meta-tags">
-        <span class="meta-chip mono">${escapeHtml(r.model_binding.provider)}/${escapeHtml(r.model_binding.model)}</span>
-        <span class="meta-chip">${escapeHtml(r.workspace_mode)}</span>
+  const actionsHtml = `
+    <div class="role-actions">
+      <div class="role-actions-secondary">
+        <button class="btn btn-secondary btn-xs" data-act="doc" data-id="${escapeHtml(r.role_id)}">交接记忆</button>
+        <button class="btn btn-ghost btn-xs" data-act="edit" data-id="${escapeHtml(r.role_id)}">编辑</button>
       </div>
-      ${kws ? `<div class="muted" style="font-size:11.5px">分诊词：${escapeHtml(kws)}</div>` : ""}
-
-      <div class="role-actions">
-        <button class="btn btn-secondary btn-xs" data-act="edit" data-id="${escapeHtml(r.role_id)}">编辑</button>
-        <button class="btn btn-ghost btn-xs" data-act="doc" data-id="${escapeHtml(r.role_id)}">交接记忆</button>
+      <div class="role-actions-primary">
         ${
           r.tenure === "permanent"
-            ? `<button class="btn btn-ghost btn-xs" data-act="handoff" data-id="${escapeHtml(r.role_id)}">触发换班</button>`
-            : `<button class="btn btn-ghost btn-xs" data-act="retire" data-id="${escapeHtml(r.role_id)}">完工退场</button>`
+            ? `<button class="btn ${needsHandoff ? "btn-handoff-urgent" : "btn-secondary"} btn-xs" data-act="handoff" data-id="${escapeHtml(r.role_id)}">${needsHandoff ? "⚡ 立即换班" : "触发换班"}</button>`
+            : `<button class="btn btn-secondary btn-xs" data-act="retire" data-id="${escapeHtml(r.role_id)}">完工退场</button>`
         }
-        ${url ? `<a class="btn btn-ghost btn-xs" href="${escapeHtml(url)}">打开对话</a>` : `<button class="btn btn-ghost btn-xs" data-act="launch" data-id="${escapeHtml(r.role_id)}">拉起上岗</button>`}
+        ${
+          url
+            ? `<a class="btn btn-primary btn-xs" href="${escapeHtml(url)}">↗ 打开对话</a>`
+            : `<button class="btn btn-primary btn-xs" data-act="launch" data-id="${escapeHtml(r.role_id)}">▶ 拉起上岗</button>`
+        }
       </div>
+    </div>
+  `;
+
+  const headerHtml = `
+    <div class="role-top">
+      <div class="role-ident">
+        <div class="role-glyph" title="${escapeHtml(cat.label)}">${glyph}</div>
+        <div class="role-title-block">
+          <div class="role-title-row">
+            <span class="role-title">${escapeHtml(rt.live_title)}</span>
+            ${isDirector ? `<span class="director-crest">总控中枢</span>` : ""}
+            ${isStarred ? `<span class="star-pill-badge">★ 特别关注</span>` : ""}
+          </div>
+          <div class="role-submeta">
+            <span class="role-cat-tag">${escapeHtml(cat.label)}</span>
+            <span>·</span>
+            <span class="mono">${escapeHtml(r.role_id)}</span>
+            <span>·</span>
+            <span class="mono">${escapeHtml(r.model_binding.model)}</span>
+          </div>
+        </div>
+      </div>
+      <div class="role-top-right">
+        <span class="health-badge health-${h.level}" title="${escapeHtml(reasons || h.label)}">
+          <span class="dot dot-${h.level}"></span>${escapeHtml(statusText)}
+        </span>
+        <button
+          type="button"
+          class="btn-star ${isStarred ? "is-starred" : ""}"
+          data-star-role="${escapeHtml(r.role_id)}"
+          data-star-next="${isStarred ? "0" : "1"}"
+          title="${isStarred ? "取消特别关注" : "设为特别关注（置顶高亮并展开实时动态）"}"
+        >${isStarred ? "★ 已关注" : "☆ 关注"}</button>
+      </div>
+    </div>
+  `;
+
+  const cardClasses = [
+    "role-card",
+    `role-cat-${catKey}`,
+    isDirector ? "role-director" : "",
+    isStarred ? "role-starred" : "",
+    rt.status === "retired" ? "retired" : "",
+  ].filter(Boolean).join(" ");
+
+  if (isDirector) {
+    return `
+      <article class="${cardClasses}">
+        ${headerHtml}
+        <div class="director-body">
+          <div class="director-col">
+            <div class="role-focus-box">
+              <div class="role-focus-label">
+                <span>${escapeHtml(focusLabel)}</span>
+                ${rt.updated_at ? `<span class="mono">${escapeHtml(formatShortTime(rt.updated_at))}</span>` : ""}
+              </div>
+              <div class="role-focus-text">${escapeHtml(focusContent)}</div>
+            </div>
+            <p class="role-mission-line" title="${escapeHtml(r.mission)}">职责：${escapeHtml(r.mission)}</p>
+          </div>
+          <div class="director-col">
+            ${renderWorktreeChip(r.worktree_status)}
+            ${metersHtml}
+            ${reasons ? `<div class="reason-strip reason-${h.level}"><strong>预警：</strong>${escapeHtml(reasons)}</div>` : ""}
+            ${workloadChips ? `<div class="role-workload">${workloadChips}</div>` : ""}
+          </div>
+        </div>
+        ${actionsHtml}
+      </article>
+    `;
+  }
+
+  return `
+    <article class="${cardClasses}">
+      ${headerHtml}
+      <div class="role-focus-box">
+        <div class="role-focus-label">
+          <span>${escapeHtml(focusLabel)}</span>
+          ${rt.updated_at ? `<span class="mono">${escapeHtml(formatShortTime(rt.updated_at))}</span>` : ""}
+        </div>
+        <div class="role-focus-text" title="${escapeHtml(focusContent)}">${escapeHtml(focusContent)}</div>
+      </div>
+      ${reasons ? `<div class="reason-strip reason-${h.level}"><strong>预警：</strong>${escapeHtml(reasons)}</div>` : ""}
+      ${renderWorktreeChip(r.worktree_status)}
+      ${metersHtml}
+      ${workloadChips ? `<div class="role-workload">${workloadChips}</div>` : ""}
+      <p class="role-mission-line" title="${escapeHtml(r.mission)}">职责：${escapeHtml(r.mission)}</p>
+      ${actionsHtml}
     </article>
   `;
 }
 
 function renderRoleGrids() {
   const roles = state.bundle.roles || [];
-  const perm = roles.filter((r) => r.tenure === "permanent");
+  const allPerm = roles.filter((r) => r.tenure === "permanent");
   const eph = roles.filter((r) => r.tenure === "ephemeral");
-  $("permCount").textContent = `(${perm.length})`;
+
+  // Sort permanent roles: Director first -> Starred watchlist -> Red/Yellow alerts -> Healthy
+  const sortedPerm = [...allPerm].sort((a, b) => {
+    const da = isDirectorRole(a) ? 0 : 1;
+    const db = isDirectorRole(b) ? 0 : 1;
+    if (da !== db) return da - db;
+    const sa = a.runtime?.starred ? 0 : 1;
+    const sb = b.runtime?.starred ? 0 : 1;
+    if (sa !== sb) return sa - sb;
+    const rank = { red: 0, yellow: 1, green: 2, idle: 3, retired: 4 };
+    return (rank[a.health?.level] ?? 9) - (rank[b.health?.level] ?? 9);
+  });
+
+  const starCount = allPerm.filter((r) => r.runtime?.starred).length;
+  const alertCount = allPerm.filter((r) => r.health?.level === "red" || r.health?.level === "yellow").length;
+  const healthyCount = allPerm.filter((r) => r.health?.level === "green").length;
+
+  const filterBar = $("roleFilterBar");
+  if (filterBar) {
+    const filters = [
+      { key: "all", label: "全部岗位", count: allPerm.length, cls: "" },
+      { key: "starred", label: "★ 特别关注", count: starCount, cls: "pill-star-filter" },
+      { key: "alerts", label: "红黄灯预警", count: alertCount, cls: "" },
+      { key: "healthy", label: "窗口健康", count: healthyCount, cls: "" },
+    ];
+    filterBar.innerHTML = filters
+      .map(
+        (f) => `
+      <button type="button" class="filter-pill ${f.cls} ${state.roleFilter === f.key ? "active" : ""}" data-rfilter="${f.key}">
+        <span>${f.label}</span>
+        <span class="filter-pill-count">${f.count}</span>
+      </button>
+    `
+      )
+      .join("");
+  }
+
+  const visiblePerm = sortedPerm.filter((r) => {
+    if (state.roleFilter === "starred") return !!r.runtime?.starred;
+    if (state.roleFilter === "alerts") return r.health?.level === "red" || r.health?.level === "yellow";
+    if (state.roleFilter === "healthy") return r.health?.level === "green";
+    return true;
+  });
+
+  $("permCount").textContent = `(${allPerm.length})`;
   $("ephCount").textContent = `(${eph.length})`;
-  $("permanentGrid").innerHTML = perm.length
-    ? perm.map(renderRoleCard).join("")
-    : `<div class="empty">暂无固定岗位，点击右上角新增。</div>`;
+  $("permanentGrid").innerHTML = visiblePerm.length
+    ? visiblePerm.map(renderRoleCard).join("")
+    : `<div class="empty">${state.roleFilter === "starred" ? "暂未设置特别关注岗位。点击任意岗位卡片右上角「☆ 关注」即可置顶高亮盯盘。" : "当前筛选条件下暂无岗位。"}</div>`;
   $("ephemeralGrid").innerHTML = eph.length
     ? eph.map(renderRoleCard).join("")
     : `<div class="empty">当前没有进行中的流动岗位。遇到临时专题时随时拉起，做完一键归档退场。</div>`;
@@ -408,6 +607,62 @@ function renderScheduleRadar() {
   `;
 }
 
+function openTaskDetailModal(tid) {
+  const t = (state.bundle?.tasks || []).find((x) => x.id === tid);
+  if (!t) return;
+  const roleMap = Object.fromEntries((state.bundle.roles || []).map((r) => [r.role_id, r.display_name]));
+  const statusLabels = {
+    in_progress: "进行中",
+    ready: "就绪可认领",
+    blocked: "等待上游",
+    done: "已完工",
+    cancelled: "已取消",
+  };
+  const st = t.effective_status || t.status;
+  $("taskDetailTitle").textContent = `${t.id} · ${t.title}`;
+  const blockers = (t.unmet_blockers || [])
+    .map((b) => `<span class="dep-chip">等 ${escapeHtml(b.id)} (${escapeHtml(roleMap[b.owner_role] || b.owner_role)})</span>`)
+    .join("");
+  const unlocks = (t.blocks || []).length
+    ? `<span class="unlock-chip">完工解锁：${escapeHtml(t.blocks.join(", "))}</span>`
+    : "";
+
+  $("taskDetailMeta").innerHTML = `
+    <span class="prio prio-${escapeHtml(t.priority)}">${escapeHtml(t.priority)}</span>
+    <span class="pill">${escapeHtml(statusLabels[st] || st)}</span>
+    <span class="meta-chip">负责：${escapeHtml(roleMap[t.owner_role] || t.owner_role)}</span>
+    ${t.updated_at ? `<span class="meta-chip mono">更新：${escapeHtml(formatShortTime(t.updated_at))}</span>` : ""}
+    ${blockers}
+    ${unlocks}
+  `;
+
+  const desc = normalizeDisplayText(t.description || "暂无详细说明。");
+  $("taskDetailBody").innerHTML = `
+    <div>
+      <div class="muted" style="font-size:11.5px;margin-bottom:6px">任务说明</div>
+      <div class="detail-text">${escapeHtml(desc)}</div>
+    </div>
+    ${
+      t.evidence
+        ? `<div>
+            <div class="muted" style="font-size:11.5px;margin-bottom:6px">交付证据</div>
+            <div class="detail-evidence">${escapeHtml(normalizeDisplayText(t.evidence))}</div>
+          </div>`
+        : ""
+    }
+  `;
+
+  $("taskDetailFooter").innerHTML = `
+    <button type="button" class="btn btn-danger btn-sm" data-tact="delete" data-tid="${escapeHtml(t.id)}">删除</button>
+    <div class="spacer"></div>
+    ${st === "ready" ? `<button type="button" class="btn btn-secondary btn-sm" data-tact="claim" data-tid="${escapeHtml(t.id)}">认领开工</button>` : ""}
+    ${st === "in_progress" || st === "ready" ? `<button type="button" class="btn btn-primary btn-sm" data-tact="complete" data-tid="${escapeHtml(t.id)}">标记完工</button>` : ""}
+    ${st === "done" ? `<button type="button" class="btn btn-secondary btn-sm" data-tact="reopen" data-tid="${escapeHtml(t.id)}">重开任务</button>` : ""}
+    <button type="button" class="btn btn-ghost btn-sm" data-close="taskDetailModal">关闭</button>
+  `;
+  $("taskDetailModal").classList.remove("hidden");
+}
+
 function renderDagBoard() {
   const filterSel = $("taskRoleFilter");
   const curVal = state.taskRoleFilter;
@@ -421,7 +676,16 @@ function renderDagBoard() {
   filterSel.value = curVal;
 
   const roleMap = Object.fromEntries((state.bundle.roles || []).map((r) => [r.role_id, r.display_name]));
-  const allTasks = (state.bundle.tasks || []).filter((t) => !curVal || t.owner_role === curVal);
+  const q = (state.taskSearch || "").trim().toLowerCase();
+  const baseTasks = (state.bundle.tasks || []).filter((t) => {
+    if (curVal && t.owner_role !== curVal) return false;
+    if (q) {
+      const hay = `${t.id} ${t.title} ${t.description || ""} ${t.evidence || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
   const cols = [
     { key: "in_progress", title: "进行中", dot: "dot-yellow" },
     { key: "ready", title: "就绪可认领", dot: "dot-green" },
@@ -429,16 +693,107 @@ function renderDagBoard() {
     { key: "done", title: "已完工", dot: "dot-idle" },
   ];
 
-  $("dagBoard").innerHTML = cols
-    .map((c) => {
-      const items = allTasks.filter((t) => t.effective_status === c.key);
-      return `
-        <div class="dag-col">
-          <div class="dag-col-head">
-            <span class="dag-col-title"><span class="dot ${c.dot}"></span>${c.title}</span>
-            <span class="badge badge-muted">${items.length}</span>
+  const pillsEl = $("taskStatusPills");
+  if (pillsEl) {
+    const counts = Object.fromEntries(cols.map((c) => [c.key, baseTasks.filter((t) => t.effective_status === c.key).length]));
+    const pillDefs = [
+      { key: "all", label: "全部", count: baseTasks.length, dot: "" },
+      ...cols.map((c) => ({ key: c.key, label: c.title, count: counts[c.key], dot: c.dot })),
+    ];
+    pillsEl.innerHTML = pillDefs
+      .map(
+        (p) => `
+      <button type="button" class="filter-pill ${state.taskStatusFilter === p.key ? "active" : ""}" data-tstatus="${p.key}">
+        ${p.dot ? `<span class="dot ${p.dot}"></span>` : ""}
+        <span>${p.label}</span>
+        <span class="filter-pill-count">${p.count}</span>
+      </button>
+    `
+      )
+      .join("");
+  }
+
+  document.querySelectorAll("#taskViewSwitch [data-tview]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tview === state.taskViewMode);
+  });
+
+  const activeCols = state.taskStatusFilter === "all"
+    ? cols
+    : cols.filter((c) => c.key === state.taskStatusFilter);
+
+  const host = $("dagBoard");
+  if (state.taskViewMode === "board") {
+    host.className = "dag-board";
+    host.innerHTML = activeCols
+      .map((c) => {
+        const items = baseTasks.filter((t) => t.effective_status === c.key);
+        return `
+          <div class="dag-col">
+            <div class="dag-col-head">
+              <span class="dag-col-title"><span class="dot ${c.dot}"></span>${c.title}</span>
+              <span class="badge badge-muted">${items.length}</span>
+            </div>
+            <div class="dag-col-body">
+              ${
+                items.length
+                  ? items
+                      .map((t) => {
+                        const blockers = (t.unmet_blockers || [])
+                          .map((b) => `<span class="dep-chip">等 ${escapeHtml(b.id)}</span>`)
+                          .join("");
+                        const unlocks = (t.blocks || []).length
+                          ? `<span class="unlock-chip">解锁 ${t.blocks.length} 项</span>`
+                          : "";
+                        const cleanDesc = normalizeDisplayText(t.description || "").replace(/\s+/g, " ");
+                        return `
+                          <div class="task-card" data-topen="${escapeHtml(t.id)}">
+                            <div class="task-top">
+                              <span class="prio prio-${escapeHtml(t.priority)}">${escapeHtml(t.priority)}</span>
+                              <span class="mono task-id">${escapeHtml(t.id)}</span>
+                              <span class="meta-chip">${escapeHtml(roleMap[t.owner_role] || t.owner_role)}</span>
+                            </div>
+                            <div class="task-title">${escapeHtml(t.title)}</div>
+                            ${cleanDesc ? `<div class="task-desc">${escapeHtml(cleanDesc)}</div>` : ""}
+                            ${blockers || unlocks ? `<div class="dep-row">${blockers}${unlocks}</div>` : ""}
+                            <div class="task-actions">
+                              ${c.key === "ready" ? `<button class="btn btn-secondary btn-xs" data-tact="claim" data-tid="${escapeHtml(t.id)}">认领</button>` : ""}
+                              ${c.key === "in_progress" || c.key === "ready" ? `<button class="btn btn-primary btn-xs" data-tact="complete" data-tid="${escapeHtml(t.id)}">完工</button>` : ""}
+                              ${c.key === "done" ? `<button class="btn btn-ghost btn-xs" data-tact="reopen" data-tid="${escapeHtml(t.id)}">重开</button>` : ""}
+                              <button class="btn btn-ghost btn-xs" data-topen="${escapeHtml(t.id)}">详情</button>
+                            </div>
+                          </div>
+                        `;
+                      })
+                      .join("")
+                  : `<div class="empty-sm">暂无任务</div>`
+              }
+            </div>
           </div>
-          <div class="dag-col-body">
+        `;
+      })
+      .join("");
+    return;
+  }
+
+  // Default: Linear-style balanced collapsible grouped list (zero empty column chasms!)
+  host.className = "dag-groups";
+  const renderedGroups = activeCols
+    .map((c) => {
+      const items = baseTasks.filter((t) => t.effective_status === c.key);
+      if (!items.length && state.taskStatusFilter === "all") return "";
+      const isCollapsed = state.taskStatusFilter === "all" && !!state.taskCollapsedGroups[c.key];
+      return `
+        <div class="dag-group ${isCollapsed ? "is-collapsed" : ""}">
+          <button type="button" class="dag-group-head" data-tgroup-toggle="${c.key}">
+            <span class="dag-group-left">
+              <span class="dag-chevron">▾</span>
+              <span class="dot ${c.dot}"></span>
+              <span>${c.title}</span>
+              <span class="badge badge-muted">${items.length}</span>
+            </span>
+            <span class="muted" style="font-size:11.5px">${isCollapsed ? "点击展开" : "点击收起"}</span>
+          </button>
+          <div class="dag-group-body">
             ${
               items.length
                 ? items
@@ -447,37 +802,45 @@ function renderDagBoard() {
                         .map((b) => `<span class="dep-chip">等 ${escapeHtml(b.id)} (${escapeHtml(roleMap[b.owner_role] || b.owner_role)})</span>`)
                         .join("");
                       const unlocks = (t.blocks || []).length
-                        ? `<div class="muted" style="font-size:11.5px">完工解锁：${escapeHtml(t.blocks.join(", "))}</div>`
+                        ? `<span class="unlock-chip">完工解锁：${escapeHtml(t.blocks.join(", "))}</span>`
                         : "";
+                      const preview = normalizeDisplayText(t.description || t.evidence || "").replace(/\s+/g, " ");
                       return `
-                        <div class="task-card">
-                          <div class="task-top">
-                            <span class="mono task-id">${escapeHtml(t.id)}</span>
-                            <span class="prio prio-${escapeHtml(t.priority)}">${escapeHtml(t.priority)}</span>
-                            <span class="meta-chip">${escapeHtml(roleMap[t.owner_role] || t.owner_role)}</span>
+                        <div class="task-row" data-topen="${escapeHtml(t.id)}">
+                          <div class="task-row-main">
+                            <div class="task-row-head">
+                              <span class="prio prio-${escapeHtml(t.priority)}">${escapeHtml(t.priority)}</span>
+                              <span class="mono task-id">${escapeHtml(t.id)}</span>
+                              <span class="task-row-title">${escapeHtml(t.title)}</span>
+                            </div>
+                            ${preview ? `<div class="task-row-preview">${escapeHtml(preview)}</div>` : ""}
+                            <div class="task-row-meta">
+                              <span class="meta-chip">${escapeHtml(roleMap[t.owner_role] || t.owner_role)}</span>
+                              ${blockers}
+                              ${unlocks}
+                              ${t.evidence ? `<span class="meta-chip mono">含证据</span>` : ""}
+                            </div>
                           </div>
-                          <div class="task-title">${escapeHtml(t.title)}</div>
-                          ${t.description ? `<div class="task-desc">${escapeHtml(t.description)}</div>` : ""}
-                          ${blockers ? `<div class="dep-row">${blockers}</div>` : ""}
-                          ${unlocks}
-                          ${t.evidence ? `<div class="muted mono" style="font-size:11px">证据：${escapeHtml(t.evidence)}</div>` : ""}
-                          <div class="task-actions">
+                          <div class="task-row-actions">
                             ${c.key === "ready" ? `<button class="btn btn-secondary btn-xs" data-tact="claim" data-tid="${escapeHtml(t.id)}">认领开工</button>` : ""}
                             ${c.key === "in_progress" || c.key === "ready" ? `<button class="btn btn-primary btn-xs" data-tact="complete" data-tid="${escapeHtml(t.id)}">标记完工</button>` : ""}
                             ${c.key === "done" ? `<button class="btn btn-ghost btn-xs" data-tact="reopen" data-tid="${escapeHtml(t.id)}">重开</button>` : ""}
-                            <button class="btn btn-ghost btn-xs" data-tact="delete" data-tid="${escapeHtml(t.id)}">删除</button>
+                            <button class="btn btn-ghost btn-xs" data-topen="${escapeHtml(t.id)}">详情</button>
                           </div>
                         </div>
                       `;
                     })
                     .join("")
-                : `<div class="empty-sm">暂无任务</div>`
+                : `<div class="empty-sm" style="margin:12px">当前状态暂无任务</div>`
             }
           </div>
         </div>
       `;
     })
+    .filter(Boolean)
     .join("");
+
+  host.innerHTML = renderedGroups || `<div class="empty">没有匹配当前筛选条件的 DAG 任务。</div>`;
 }
 
 function renderContracts() {
@@ -498,7 +861,7 @@ function renderContracts() {
         <span class="wt-badge ${c.status === "agreed" ? "wt-clean" : c.status === "draft" ? "wt-dirty" : "wt-behind"}">${escapeHtml(c.status)}</span>
       </div>
       <div class="task-title">${escapeHtml(c.name)}</div>
-      <div class="task-desc">${escapeHtml(c.summary)}</div>
+      <div class="contract-summary">${escapeHtml(c.summary)}</div>
       <div class="meta-tags">
         <span class="meta-chip">负责：${escapeHtml(roleMap[c.owner_role] || c.owner_role)}</span>
         ${(c.consumers || []).length ? `<span class="meta-chip">消费：${escapeHtml(c.consumers.join(", "))}</span>` : ""}
@@ -681,23 +1044,39 @@ function renderConfigSnippet() {
   $("cfgCodeBox").textContent = cfgs[state.activeCfgTab] || "";
 }
 
+function setOpsSubTab(key) {
+  const valid = ["inbox", "events", "setup"].includes(key) ? key : "inbox";
+  state.activeOpsSubTab = valid;
+  localStorage.setItem("ath_ops_subtab", valid);
+  document.querySelectorAll("#opsSubTabs [data-opstab]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.opstab === valid);
+  });
+  const paneMap = { inbox: "opsPaneInbox", events: "opsPaneEvents", setup: "opsPaneSetup" };
+  Object.entries(paneMap).forEach(([k, id]) => {
+    $(id)?.classList.toggle("active", k === valid);
+  });
+}
+
 function renderActivityPanel() {
   const pending = state.bundle.pending_actions || [];
   const open = pending.filter((a) => a.status === "pending");
+  const pCard = $("pendingCard");
   const pl = $("pendingList");
   if (!open.length) {
-    pl.innerHTML = `<div class="empty-sm">当前无待同步线程动作。所有配置均已就绪。</div>`;
+    pCard?.classList.add("is-empty");
+    pl.innerHTML = `<div class="pending-ok-inline"><span class="dot dot-green"></span><span>当前无待同步线程动作 · 所有配置均已就绪</span></div>`;
   } else {
+    pCard?.classList.remove("is-empty");
     pl.innerHTML = open
       .map(
         (a) => `
       <div class="list-item">
         <div>
           <div class="list-item-title">${escapeHtml(a.type)} · <span class="mono">${escapeHtml(a.role_id)}</span></div>
-          <div class="list-item-meta">${escapeHtml(a.note || "")} · <span class="mono">${escapeHtml(a.created_at)}</span></div>
+          <div class="list-item-meta">${escapeHtml(a.note || "")} · <span class="mono">${escapeHtml(formatShortTime(a.created_at))}</span></div>
         </div>
         <div style="display:flex;gap:6px;flex-shrink:0">
-          <button class="btn btn-ghost btn-xs" data-pa="done" data-aid="${escapeHtml(a.id)}">已完成</button>
+          <button class="btn btn-primary btn-xs" data-pa="done" data-aid="${escapeHtml(a.id)}">已完成</button>
           <button class="btn btn-ghost btn-xs" data-pa="cancelled" data-aid="${escapeHtml(a.id)}">取消</button>
         </div>
       </div>
@@ -706,47 +1085,148 @@ function renderActivityPanel() {
       .join("");
   }
 
-  const msgs = state.bundle.inboxes || [];
+  // Sync sub-tab visibility + unread inbox badge
+  setOpsSubTab(state.activeOpsSubTab);
+  const allMsgs = state.bundle.inboxes || [];
+  const unreadTotal = allMsgs.filter((m) => !m.acked).length;
+  setBadge("opsInboxBadge", unreadTotal);
+
+  // Populate inbox role filter
+  const rSel = $("inboxRoleFilter");
+  if (rSel) {
+    const prevR = state.inboxRoleFilter;
+    rSel.innerHTML = `<option value="">全部收件岗位</option>`;
+    (state.bundle.roles || []).forEach((r) => {
+      const opt = document.createElement("option");
+      opt.value = r.role_id;
+      opt.textContent = r.display_name;
+      rSel.appendChild(opt);
+    });
+    rSel.value = prevR;
+  }
+
+  document.querySelectorAll("#inboxFilterTabs [data-infilter]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.infilter === state.inboxFilter);
+  });
+
+  // If user is on "unread" filter and 0 unread left, smoothly show "all" only if user didn't filter empty role
+  const filteredMsgs = allMsgs.filter((m) => {
+    if (state.inboxFilter === "unread" && m.acked) return false;
+    if (state.inboxRoleFilter && m.to_role !== state.inboxRoleFilter) return false;
+    return true;
+  });
+
+  if (!filteredMsgs.some((m) => m.id === state.selectedInboxId)) {
+    state.selectedInboxId = filteredMsgs[0]?.id || null;
+  }
+
+  const roleLabelMap = Object.fromEntries(
+    (state.bundle.roles || []).map((r) => [r.role_id, r.display_name || r.role_id])
+  );
+  const fmtRole = (id) => roleLabelMap[id] || id || "-";
+
   const il = $("inboxList");
-  if (!msgs.length) {
-    il.innerHTML = `<div class="empty-sm">暂无跨岗位信箱消息。上游任务完工、CLI 协查或跨同事工单会自动投递到这里。</div>`;
+  const reader = $("inboxDetailPane");
+  if (!filteredMsgs.length) {
+    il.innerHTML = `<div class="empty-sm" style="margin:14px">${state.inboxFilter === "unread" ? "🎉 当前没有未读消息（可切换到「全部」翻看历史记录）。" : "暂无符合条件的信箱消息。"}</div>`;
+    reader.innerHTML = `<div class="empty" style="margin:auto">选择左侧任意消息即可在此阅读完整正文与交付证据</div>`;
   } else {
-    il.innerHTML = msgs
-      .map(
-        (m) => `
-      <div class="list-item ${m.acked ? "muted" : ""}">
-        <div>
-          <div class="list-item-title">
-            ${m.acked ? "[已读]" : "<span class='dot dot-yellow'></span>"} ${escapeHtml(m.subject || m.kind)}
-            <span class="mono muted">(${escapeHtml(m.from_role)} → ${escapeHtml(m.to_role)})</span>
+    il.innerHTML = filteredMsgs
+      .map((m) => {
+        const selected = m.id === state.selectedInboxId;
+        const snippet = normalizeDisplayText(m.body || "").replace(/\s+/g, " ");
+        return `
+          <div class="inbox-row ${selected ? "is-selected" : ""} ${m.acked ? "is-read" : ""}" data-inselect="${escapeHtml(m.id)}">
+            <div class="inbox-row-top">
+              <span class="inbox-row-route" title="${escapeHtml(`${m.from_role} -> ${m.to_role}`)}">
+                ${m.acked ? "" : `<span class="dot dot-yellow"></span>`}
+                <span>${escapeHtml(fmtRole(m.from_role))} → ${escapeHtml(fmtRole(m.to_role))}</span>
+              </span>
+              <span class="inbox-row-time">${escapeHtml(formatShortTime(m.at))}</span>
+            </div>
+            <div class="inbox-row-subject">${escapeHtml(m.subject || m.kind)}</div>
+            <div class="inbox-row-snippet">${escapeHtml(snippet)}</div>
           </div>
-          <div class="list-item-meta">${escapeHtml(m.body)}</div>
-          <div class="list-item-meta mono">${escapeHtml(m.id)} · ${escapeHtml(m.at)}${m.evidence ? ` · 证据: ${escapeHtml(m.evidence)}` : ""}</div>
+        `;
+      })
+      .join("");
+
+    const cur = filteredMsgs.find((m) => m.id === state.selectedInboxId) || filteredMsgs[0];
+    reader.innerHTML = `
+      <div class="inbox-reader-head">
+        <div style="min-width:0;flex:1">
+          <h3 class="inbox-reader-title">${escapeHtml(cur.subject || cur.kind)}</h3>
+          <div class="inbox-reader-meta">
+            <span class="meta-chip">${escapeHtml(fmtRole(cur.from_role))} → ${escapeHtml(fmtRole(cur.to_role))}</span>
+            <span class="meta-chip mono">${escapeHtml(cur.id)}</span>
+            <span class="mono muted">${escapeHtml(formatShortTime(cur.at))}</span>
+            <span class="wt-badge ${cur.acked ? "wt-clean" : "wt-dirty"}">${cur.acked ? "✓ 已读" : "● 未读"}</span>
+          </div>
         </div>
         ${
-          !m.acked
-            ? `<button class="btn btn-ghost btn-xs" style="flex-shrink:0" data-ack-role="${escapeHtml(m.to_role)}" data-ack-id="${escapeHtml(m.id)}">标已读</button>`
+          !cur.acked
+            ? `<button class="btn btn-primary btn-sm" style="flex-shrink:0" data-ack-role="${escapeHtml(cur.to_role)}" data-ack-id="${escapeHtml(cur.id)}">✓ 标记已读</button>`
             : ""
         }
       </div>
+      <div class="inbox-reader-body">${escapeHtml(normalizeDisplayText(cur.body || ""))}</div>
+      ${
+        cur.evidence
+          ? `<div>
+              <div class="muted" style="font-size:11.5px;margin-bottom:6px">关联证据</div>
+              <div class="detail-evidence">${escapeHtml(cur.evidence)}</div>
+            </div>`
+          : ""
+      }
+    `;
+  }
+
+  // Chronological Event Timeline with Kind Filters
+  const evs = state.bundle.events || [];
+  const kindCounts = {};
+  evs.forEach((e) => {
+    const k = e.kind || "other";
+    kindCounts[k] = (kindCounts[k] || 0) + 1;
+  });
+  const kindLabels = {
+    all: "全部",
+    inbox: "信箱",
+    task: "任务",
+    doc: "档案",
+    handoff: "换班",
+    sync: "同步",
+    queue: "队列",
+  };
+  const kindTabs = $("eventKindTabs");
+  if (kindTabs) {
+    const keys = ["all", ...Object.keys(kindCounts)];
+    kindTabs.innerHTML = keys
+      .map(
+        (k) => `
+      <button type="button" class="filter-pill ${state.eventKindFilter === k ? "active" : ""}" data-evkind="${escapeHtml(k)}">
+        <span>${escapeHtml(kindLabels[k] || k)}</span>
+        <span class="filter-pill-count">${k === "all" ? evs.length : kindCounts[k]}</span>
+      </button>
     `
       )
       .join("");
   }
 
-  const evs = state.bundle.events || [];
+  const visEvs = state.eventKindFilter === "all" ? evs : evs.filter((e) => (e.kind || "other") === state.eventKindFilter);
   const el = $("eventsList");
-  if (!evs.length) {
+  if (!visEvs.length) {
     el.innerHTML = `<div class="empty-sm">暂无协作事件记录。</div>`;
   } else {
-    el.innerHTML = evs
+    el.innerHTML = visEvs
       .map(
         (e) => `
-      <div class="list-item">
-        <div>
-          <div class="list-item-title"><span class="mono muted">[${escapeHtml(e.kind)}]</span> ${escapeHtml(e.summary)}</div>
-          <div class="list-item-meta mono">${escapeHtml(e.source)} → ${escapeHtml(e.target)} · ${escapeHtml(e.at)}</div>
+      <div class="timeline-row">
+        <span class="timeline-kind">${escapeHtml(kindLabels[e.kind] || e.kind || "event")}</span>
+        <div style="min-width:0">
+          <div class="timeline-summary">${escapeHtml(e.summary)}</div>
+          <div class="timeline-route">${escapeHtml(fmtRole(e.source))} → ${escapeHtml(fmtRole(e.target))}</div>
         </div>
+        <span class="mono muted" style="font-size:11.5px;flex-shrink:0">${escapeHtml(formatShortTime(e.at))}</span>
       </div>
     `
       )
@@ -975,6 +1455,50 @@ function bindEvents() {
   $("taskRoleFilter").addEventListener("change", (e) => {
     state.taskRoleFilter = e.target.value;
     renderDagBoard();
+  });
+
+  $("taskSearchInput").addEventListener("input", (e) => {
+    state.taskSearch = e.target.value;
+    renderDagBoard();
+  });
+
+  $("taskViewSwitch").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tview]");
+    if (!b) return;
+    state.taskViewMode = b.dataset.tview;
+    localStorage.setItem("ath_task_view", state.taskViewMode);
+    renderDagBoard();
+  });
+
+  $("opsSubTabs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-opstab]");
+    if (!b) return;
+    setOpsSubTab(b.dataset.opstab);
+  });
+
+  $("inboxFilterTabs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-infilter]");
+    if (!b) return;
+    state.inboxFilter = b.dataset.infilter;
+    renderActivityPanel();
+  });
+
+  $("inboxRoleFilter").addEventListener("change", (e) => {
+    state.inboxRoleFilter = e.target.value;
+    renderActivityPanel();
+  });
+
+  $("btnAckAllInbox").addEventListener("click", async () => {
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/inbox/ack-all`, {
+        method: "POST",
+        body: JSON.stringify({ role_id: state.inboxRoleFilter || "" }),
+      });
+      showToast(res.acked_count ? `已将 ${res.acked_count} 条未读消息全部标为已读` : "当前没有未读消息");
+      await loadProject(state.currentKey);
+    } catch (err) {
+      showToast(`操作失败：${err.message}`);
+    }
   });
 
   $("btnAddTask").addEventListener("click", () => {
@@ -1283,6 +1807,59 @@ function bindEvents() {
   });
 
   document.addEventListener("click", async (e) => {
+    const rfilterBtn = e.target.closest("[data-rfilter]");
+    if (rfilterBtn) {
+      state.roleFilter = rfilterBtn.dataset.rfilter;
+      renderRoleGrids();
+      return;
+    }
+
+    const starBtn = e.target.closest("[data-star-role]");
+    if (starBtn) {
+      const rid = starBtn.dataset.starRole;
+      const nextStar = starBtn.dataset.starNext === "1";
+      try {
+        await api(`/api/projects/${encodeURIComponent(state.currentKey)}/roles/${encodeURIComponent(rid)}/star`, {
+          method: "POST",
+          body: JSON.stringify({ starred: nextStar }),
+        });
+        showToast(nextStar ? `已将 ${rid} 加入「★ 特别关注」并置顶盯盘` : `已取消 ${rid} 的特别关注`);
+        await loadProject(state.currentKey);
+      } catch (err) {
+        showToast(`更新关注失败：${err.message}`);
+      }
+      return;
+    }
+
+    const tstatusBtn = e.target.closest("[data-tstatus]");
+    if (tstatusBtn) {
+      state.taskStatusFilter = tstatusBtn.dataset.tstatus;
+      renderDagBoard();
+      return;
+    }
+
+    const tgBtn = e.target.closest("[data-tgroup-toggle]");
+    if (tgBtn) {
+      const k = tgBtn.dataset.tgroupToggle;
+      state.taskCollapsedGroups[k] = !state.taskCollapsedGroups[k];
+      renderDagBoard();
+      return;
+    }
+
+    const inSel = e.target.closest("[data-inselect]");
+    if (inSel) {
+      state.selectedInboxId = inSel.dataset.inselect;
+      renderActivityPanel();
+      return;
+    }
+
+    const evKindBtn = e.target.closest("[data-evkind]");
+    if (evKindBtn) {
+      state.eventKindFilter = evKindBtn.dataset.evkind;
+      renderActivityPanel();
+      return;
+    }
+
     const btn = e.target.closest("[data-act]");
     if (btn) {
       const act = btn.dataset.act;
@@ -1303,31 +1880,43 @@ function bindEvents() {
         showToast("已加入总监待执行队列");
         await loadProject(state.currentKey);
       }
+      return;
     }
 
     const tbtn = e.target.closest("[data-tact]");
     if (tbtn) {
+      e.stopPropagation();
       const tact = tbtn.dataset.tact;
       const tid = tbtn.dataset.tid;
       try {
         if (tact === "delete") {
           if (!confirm(`确定删除任务 ${tid}？`)) return;
           await api(`/api/projects/${encodeURIComponent(state.currentKey)}/tasks/${encodeURIComponent(tid)}`, { method: "DELETE" });
+          $("taskDetailModal").classList.add("hidden");
           showToast(`已删除任务 ${tid}`);
           await loadProject(state.currentKey);
         } else if (tact === "complete") {
+          $("taskDetailModal").classList.add("hidden");
           openTaskCompleteModal(tid);
         } else {
           await api(
             `/api/projects/${encodeURIComponent(state.currentKey)}/tasks/${encodeURIComponent(tid)}/transition`,
             { method: "POST", body: JSON.stringify({ action: tact }) }
           );
+          $("taskDetailModal").classList.add("hidden");
           showToast(`任务 ${tid} 状态已更新 (${tact})`);
           await loadProject(state.currentKey);
         }
       } catch (err) {
         showToast(`操作失败：${err.message}`);
       }
+      return;
+    }
+
+    const topen = e.target.closest("[data-topen]");
+    if (topen) {
+      openTaskDetailModal(topen.dataset.topen);
+      return;
     }
 
     const cdelBtn = e.target.closest("[data-cdel]");

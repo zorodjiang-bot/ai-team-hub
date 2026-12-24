@@ -1075,6 +1075,7 @@ def load_project_bundle(project_root: str | Path) -> dict[str, Any]:
             "branch": rt.get("branch", role.get("branch_hint", "")),
             "worktree": rt.get("worktree", ""),
             "archived_threads": rt.get("archived_threads", []),
+            "starred": bool(rt.get("starred", False)),
             "updated_at": rt.get("updated_at", ""),
         }
         enriched["health"] = health
@@ -1089,6 +1090,7 @@ def load_project_bundle(project_root: str | Path) -> dict[str, Any]:
         "ephemeral_count": sum(1 for r in enriched_roles if r["tenure"] == "ephemeral"),
         "automation_count": sum(1 for r in enriched_roles if r["tenure"] == "automation"),
         "active_count": sum(1 for r in enriched_roles if r["runtime"]["status"] == "active"),
+        "starred_count": sum(1 for r in enriched_roles if r["runtime"]["starred"]),
         "handoff_alert_count": sum(1 for r in enriched_roles if r["health"]["level"] in ("yellow", "red")),
         "pending_action_count": len(pending_open),
     }
@@ -1236,6 +1238,50 @@ def ack_inbox_message(project_root: str | Path, *, role_id: str, message_id: str
     atomic_write_json(p_json, {"version": 1, "role_id": role_id, "messages": msgs, "updated_at": utc_now()})
     atomic_write_text(p_md, _render_inbox_markdown(role_id, msgs))
     return found
+
+
+def set_role_starred(project_root: str | Path, *, role_id: str, starred: bool) -> dict[str, Any]:
+    """Toggle local runtime watchlist star for a role without touching Git-tracked .ai-team/team.json."""
+    cfg = load_team_config(project_root)
+    if not any(r["role_id"] == role_id for r in cfg.get("roles", [])):
+        raise KeyError(f"Unknown role_id: {role_id}")
+    pkey = cfg["project_key"]
+    st = load_runtime_state(pkey)
+    rt = dict(st.get("roles", {}).get(role_id, {}))
+    rt["starred"] = bool(starred)
+    st.setdefault("roles", {})[role_id] = rt
+    save_runtime_state(pkey, st)
+    return {"role_id": role_id, "starred": bool(starred)}
+
+
+def ack_all_inbox_messages(project_root: str | Path, *, role_id: str | None = None) -> int:
+    """Mark all unread inbox messages (optionally for one role) as read; returns newly acked count."""
+    if role_id and ("/" in role_id or "\\" in role_id or ".." in role_id):
+        raise ValueError(f"Invalid role_id: {role_id}")
+    cfg = load_team_config(project_root)
+    pkey = cfg["project_key"]
+    idir = inbox_dir(pkey)
+    if not idir.is_dir():
+        return 0
+    targets = [idir / f"{role_id}.json"] if role_id else sorted(idir.glob("*.json"))
+    now = utc_now()
+    count = 0
+    for f in targets:
+        if not f.is_file():
+            continue
+        rid = f.stem
+        msgs = load_inbox(pkey, rid, unread_only=False)
+        changed = False
+        for m in msgs:
+            if not m.get("acked"):
+                m["acked"] = True
+                m["acked_at"] = now
+                count += 1
+                changed = True
+        if changed:
+            atomic_write_json(f, {"version": 1, "role_id": rid, "messages": msgs, "updated_at": now})
+            atomic_write_text(idir / f"{rid}.md", _render_inbox_markdown(rid, msgs))
+    return count
 
 
 def list_all_inboxes(project_key: str, *, unread_only: bool = False) -> list[dict[str, Any]]:

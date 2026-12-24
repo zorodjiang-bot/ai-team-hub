@@ -92,13 +92,14 @@
           <div class="section-head">
             <div>
               <h2>固定岗位 <span class="muted nums" id="permCount"></span></h2>
-              <p class="sub">长期常驻，按四维健康度（压缩次数 &gt; 日志体积 &gt; 交互密度 &gt; 轮数）触发代际换班，旧代归档保留底账。</p>
+              <p class="sub">总监置顶统筹，可为重点岗位点亮「★ 特别关注」置顶盯盘；按四维健康度触发无损代际换班。</p>
             </div>
             <div class="section-actions">
               <button class="btn btn-primary btn-sm" id="btnAddPermanent">+ 新增固定岗位</button>
               <button class="btn btn-secondary btn-sm" id="btnAddEphemeral">+ 新增流动岗位</button>
             </div>
           </div>
+          <div class="filter-bar" id="roleFilterBar"></div>
           <div class="role-grid" id="permanentGrid"></div>
 
           <div class="section-head mt-xl">
@@ -135,14 +136,26 @@
           <div class="section-head">
             <div>
               <h2>跨岗位任务依赖图 (DAG)</h2>
-              <p class="sub">上游任务标记完工时自动解锁下游阻塞任务并投递信箱，内置 DFS 环路检测。</p>
+              <p class="sub">上游完工自动解锁下游任务并投递信箱；默认按状态分组紧凑展示，点任意任务看完整详情与证据。</p>
             </div>
             <div class="section-actions">
-              <select id="taskRoleFilter" class="compact-select" aria-label="按岗位筛选"></select>
+              <div class="view-switch" id="taskViewSwitch" role="group" aria-label="视图切换">
+                <button type="button" class="view-switch-btn active" data-tview="list">分组列表</button>
+                <button type="button" class="view-switch-btn" data-tview="board">精简看板</button>
+              </div>
               <button class="btn btn-primary btn-sm" id="btnAddTask">+ 新建依赖任务</button>
             </div>
           </div>
-          <div class="dag-board" id="dagBoard"></div>
+
+          <div class="toolbar-row">
+            <div class="filter-pills" id="taskStatusPills"></div>
+            <div class="toolbar-right-controls">
+              <input type="text" id="taskSearchInput" class="compact-input" placeholder="搜索任务 ID / 标题 / 内容..." />
+              <select id="taskRoleFilter" class="compact-select" aria-label="按岗位筛选"></select>
+            </div>
+          </div>
+
+          <div id="dagBoard"></div>
 
           <div class="card mt-xl">
             <div class="card-head-row">
@@ -309,54 +322,83 @@
 
         <!-- View 5: Activity, Inbox & Full-Width MCP/Hooks Setup Center -->
         <section class="tab-panel" id="panel-ops">
-          <div class="grid-2">
-            <div class="stack-col">
-              <div class="card">
-                <div class="card-head-row">
-                  <div>
-                    <h3>待执行队列（T3 线程动作）</h3>
-                    <p class="sub">涉及拉起/换班/归档线程的动作汇总于此，发“同步团队变更”给总监即批量执行。</p>
-                  </div>
-                  <button class="btn btn-ghost btn-sm" id="btnCopySyncCmd2">复制口令</button>
-                </div>
-                <div id="pendingList" class="stack-list"></div>
+          <div class="card pending-card" id="pendingCard">
+            <div class="card-head-row pending-head">
+              <div>
+                <h3>待执行队列（T3 线程动作）</h3>
+                <p class="sub">涉及拉起/换班/归档线程的动作汇总于此，发“同步团队变更”给总监即批量执行。</p>
               </div>
-
-              <div class="card">
-                <div class="card-head-row">
-                  <div>
-                    <h3>跨岗位信箱（CLI / 自动解锁 / 跨同事投递）</h3>
-                    <p class="sub">上游 DAG 完工、独立 CLI Agent 或跨同事工单投递的结构化消息。</p>
-                  </div>
-                  <button class="btn btn-secondary btn-sm" id="btnSendInbox">+ 投递信箱</button>
-                </div>
-                <div id="inboxList" class="stack-list"></div>
-              </div>
+              <button class="btn btn-secondary btn-sm" id="btnCopySyncCmd2">复制口令</button>
             </div>
+            <div id="pendingList" class="stack-list"></div>
+          </div>
 
-            <div class="card">
-              <h3>协作动态时间轴</h3>
-              <p class="sub">记录前台分诊、任务流转、自动解锁、跨同事同步、压缩检查点与换班归档全流水。</p>
-              <div id="eventsList" class="stack-list"></div>
+          <div class="ops-subtabs mt-lg" id="opsSubTabs" role="tablist">
+            <button type="button" class="ops-subtab active" data-opstab="inbox">
+              <span>跨岗位信箱</span>
+              <span class="badge badge-amber hidden" id="opsInboxBadge">0</span>
+            </button>
+            <button type="button" class="ops-subtab" data-opstab="events">
+              <span>协作动态时间轴</span>
+            </button>
+            <button type="button" class="ops-subtab" data-opstab="setup">
+              <span>MCP / Hooks 客户端接入</span>
+            </button>
+          </div>
+
+          <div class="ops-pane active" id="opsPaneInbox">
+            <div class="card inbox-shell">
+              <div class="inbox-toolbar">
+                <div class="inbox-toolbar-left">
+                  <div class="view-switch" id="inboxFilterTabs">
+                    <button type="button" class="view-switch-btn active" data-infilter="unread">未读</button>
+                    <button type="button" class="view-switch-btn" data-infilter="all">全部</button>
+                  </div>
+                  <select id="inboxRoleFilter" class="compact-select" aria-label="按收件岗位筛选"></select>
+                </div>
+                <div class="section-actions">
+                  <button class="btn btn-ghost btn-sm" id="btnAckAllInbox">全部标已读</button>
+                  <button class="btn btn-primary btn-sm" id="btnSendInbox">+ 投递信箱</button>
+                </div>
+              </div>
+              <div class="inbox-split">
+                <div id="inboxList" class="inbox-master"></div>
+                <div id="inboxDetailPane" class="inbox-reader"></div>
+              </div>
             </div>
           </div>
 
-          <div class="card mt-lg">
-            <div class="card-head-row">
-              <div>
-                <h3>MCP Server &amp; 防压缩失忆 Hooks 接入中心</h3>
-                <p class="sub">支持 Claude Code / Codex / OpenCode / Cursor / T3 Code 原生直连 7 大低 Token 工具与防失忆钩子（长命令行自动内滚，绝不挤压排版）。</p>
+          <div class="ops-pane" id="opsPaneEvents">
+            <div class="card">
+              <div class="card-head-row">
+                <div>
+                  <h3>协作动态时间轴</h3>
+                  <p class="sub">记录前台分诊、任务流转、自动解锁、跨同事同步、压缩检查点与换班归档全流水。</p>
+                </div>
               </div>
-              <button class="btn btn-secondary btn-sm" id="btnCopyConfig">复制当前片段</button>
+              <div class="filter-pills mb-sm" id="eventKindTabs"></div>
+              <div id="eventsList" class="timeline-list"></div>
             </div>
-            <div class="seg-tabs" id="cfgTabs">
-              <button class="seg-btn active" data-cfg="claude_cli_cmd">Claude CLI</button>
-              <button class="seg-btn" data-cfg="claude_mcp_json">Claude / Cursor JSON</button>
-              <button class="seg-btn" data-cfg="codex_toml">Codex TOML</button>
-              <button class="seg-btn" data-cfg="opencode_json">OpenCode</button>
-              <button class="seg-btn" data-cfg="claude_hooks_json">防压缩失忆 Hooks</button>
+          </div>
+
+          <div class="ops-pane" id="opsPaneSetup">
+            <div class="card">
+              <div class="card-head-row">
+                <div>
+                  <h3>MCP Server &amp; 防压缩失忆 Hooks 接入中心</h3>
+                  <p class="sub">支持 Claude Code / Codex / OpenCode / Cursor / T3 Code 原生直连 7 大低 Token 工具与防失忆钩子（长命令行自动内滚，绝不挤压排版）。</p>
+                </div>
+                <button class="btn btn-primary btn-sm" id="btnCopyConfig">复制当前片段</button>
+              </div>
+              <div class="seg-tabs" id="cfgTabs">
+                <button class="seg-btn active" data-cfg="claude_cli_cmd">Claude CLI</button>
+                <button class="seg-btn" data-cfg="claude_mcp_json">Claude / Cursor JSON</button>
+                <button class="seg-btn" data-cfg="codex_toml">Codex TOML</button>
+                <button class="seg-btn" data-cfg="opencode_json">OpenCode</button>
+                <button class="seg-btn" data-cfg="claude_hooks_json">防压缩失忆 Hooks</button>
+              </div>
+              <pre class="code-box" id="cfgCodeBox"></pre>
             </div>
-            <pre class="code-box" id="cfgCodeBox"></pre>
           </div>
         </section>
       </main>
@@ -794,6 +836,21 @@
           <button type="submit" class="btn btn-primary btn-sm">保存契约</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Task Detail Drawer -->
+  <div class="modal-backdrop hidden" id="taskDetailModal">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3 id="taskDetailTitle">任务详情</h3>
+        <button class="btn btn-icon" data-close="taskDetailModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="taskDetailMeta" class="detail-meta"></div>
+        <div id="taskDetailBody" class="detail-body"></div>
+        <div id="taskDetailFooter" class="modal-foot"></div>
+      </div>
     </div>
   </div>
 
