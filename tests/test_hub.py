@@ -694,6 +694,69 @@ class TestAITeamHubV21(unittest.TestCase):
         self.assertTrue(r3["fused"])
         self.assertEqual(r3["ticket"]["status"], "escalated_to_humans")
 
+    def test_v22_same_second_crdt_peer_merge_no_stale_clobber(self) -> None:
+        """Regression guard for fast Linux CI: same-second timestamps must never let secondhand peer cache overwrite authoritative owner."""
+        from ai_team_hub import team_sync
+
+        self.core.init_project_team(self.proj_dir, name="FastClockApp", template="fullstack-app")
+        pkey = self.core.load_team_config(self.proj_dir)["project_key"]
+        team_sync.save_peer_profile(self.proj_dir, owner_name="Alice", peer_slug="alice")
+
+        orig_now = self.core.utc_now
+        self.core.utc_now = lambda: "2026-12-24T01:00:00Z"
+        try:
+            # Authoritative bundle from Bob (rev=2, includes new commit `c2`)
+            bob_authoritative = {
+                "schema": "ai-team-hub.sync.v2",
+                "project_key": pkey,
+                "sender_peer": "bob",
+                "tasks": [],
+                "contracts": [],
+                "tickets": [],
+                "peers": {
+                    "bob": {
+                        "peer_slug": "bob",
+                        "owner_name": "Bob",
+                        "rev": 2,
+                        "updated_at": "2026-12-24T01:00:00Z",
+                        "digest": {"recent_commits": [{"sha": "c2", "at": "2026-12-24T01:00:00Z", "subject": "new commit"}]},
+                    }
+                },
+            }
+            # Stale secondhand bundle from Charlie carrying an older Bob (rev=1, SAME timestamp!)
+            charlie_secondhand = {
+                "schema": "ai-team-hub.sync.v2",
+                "project_key": pkey,
+                "sender_peer": "charlie",
+                "tasks": [],
+                "contracts": [],
+                "tickets": [],
+                "peers": {
+                    "bob": {
+                        "peer_slug": "bob",
+                        "owner_name": "Bob",
+                        "rev": 1,
+                        "updated_at": "2026-12-24T01:00:00Z",
+                        "digest": {"recent_commits": [{"sha": "c1", "at": "2026-12-24T01:00:00Z", "subject": "old commit"}]},
+                    }
+                },
+            }
+            team_sync.merge_sync_bundle(self.proj_dir, bob_authoritative)
+            team_sync.merge_sync_bundle(self.proj_dir, charlie_secondhand)
+
+            peers = team_sync.load_peers(pkey)
+            self.assertEqual(peers["bob"]["rev"], 2)
+            self.assertEqual(peers["bob"]["digest"]["recent_commits"][0]["sha"], "c2")
+
+            # Also verify ticket messages created in the exact same second keep strict causal `seq` order
+            q = team_sync.create_ticket(self.proj_dir, to_peer="bob", subject="S", body="msg1")
+            team_sync.reply_ticket(self.proj_dir, q["id"], body="msg2")
+            tks = team_sync.load_tickets(pkey)
+            self.assertEqual([m["body"] for m in tks[0]["messages"]], ["msg1", "msg2"])
+            self.assertEqual([m["seq"] for m in tks[0]["messages"]], [1, 2])
+        finally:
+            self.core.utc_now = orig_now
+
 
 if __name__ == "__main__":
     unittest.main()

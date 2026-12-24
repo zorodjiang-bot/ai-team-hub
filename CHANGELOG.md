@@ -2,6 +2,11 @@
 
 All notable changes to **AI Team Hub (Team OS)** are documented in this file.
 
+## [2.2.1] - 2026-12-24
+
+### Fixed
+- **Same-Second CRDT Peer Merge Race on Fast Linux Runners**: Added monotonic per-peer `rev` counters, strict authoritative-owner precedence (secondhand cached peer records can never overwrite an authoritative peer on equal timestamps), and causal `seq` ordering for cross-colleague ticket messages. Added frozen-clock regression test `test_v22_same_second_crdt_peer_merge_no_stale_clobber`.
+
 ## [2.2.0] - 2026-12-24
 
 ### Added

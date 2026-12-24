@@ -784,6 +784,7 @@ def create_ticket(
         "messages": [
             {
                 "id": mid,
+                "seq": 1,
                 "round": 1,
                 "author_peer": prof["peer_slug"],
                 "author_name": prof["owner_name"],
@@ -845,6 +846,7 @@ def reply_ticket(
             target["messages"].append(
                 {
                     "id": f"M-{uuid.uuid4().hex[:6]}",
+                    "seq": len(target.get("messages", [])) + 1,
                     "round": next_round,
                     "author_peer": prof["peer_slug"],
                     "author_name": prof["owner_name"],
@@ -891,6 +893,7 @@ def reply_ticket(
     target["messages"].append(
         {
             "id": f"M-{uuid.uuid4().hex[:6]}",
+            "seq": len(target.get("messages", [])) + 1,
             "round": target["round_count"],
             "author_peer": prof["peer_slug"],
             "author_name": prof["owner_name"],
@@ -928,6 +931,7 @@ def close_ticket(project_root: str | Path, ticket_id: str, *, note: str = "") ->
         target["messages"].append(
             {
                 "id": f"M-{uuid.uuid4().hex[:6]}",
+                "seq": len(target.get("messages", [])) + 1,
                 "round": int(target.get("round_count", 1) or 1),
                 "author_peer": prof["peer_slug"],
                 "author_name": prof["owner_name"],
@@ -1012,6 +1016,8 @@ def build_local_sync_bundle(project_root: str | Path, *, ai_note: str = "") -> d
                     "summary": rt.get("summary", ""),
                 }
             )
+    prev_peer = peers.get(pslug) or {}
+    next_peer_rev = int(prev_peer.get("rev", 0) or 0) + 1
     peers[pslug] = {
         "peer_id": pslug,
         "peer_slug": pslug,
@@ -1019,6 +1025,7 @@ def build_local_sync_bundle(project_root: str | Path, *, ai_note: str = "") -> d
         "author": prof["owner_name"],
         "director_role_id": prof["director_role_id"],
         "director_display_name": prof["director_display_name"],
+        "rev": next_peer_rev,
         "updated_at": core.utc_now(),
         "active_roles": active_roles,
         "digest": digest,
@@ -1116,11 +1123,23 @@ def merge_sync_bundle(project_root: str | Path, remote_bundle: dict[str, Any]) -
             contracts_merged += 1
     save_contracts(pkey, list(c_by_id.values()))
 
-    # 3. Merge peer presence & digests
+    # 3. Merge peer presence & digests (monotonic rev + authoritative-owner precedence; immune to same-second ties!)
     peers = load_peers(pkey)
+    bundle_sender = str(remote_bundle.get("sender_peer") or "")
     for pid, pinfo in (remote_bundle.get("peers") or {}).items():
         norm_pid = str(pinfo.get("peer_slug") or pid)
-        if norm_pid not in peers or str(pinfo.get("updated_at", "")) >= str(peers[norm_pid].get("updated_at", "")):
+        if norm_pid not in peers:
+            should_take = True
+        else:
+            inc_key = (int(pinfo.get("rev", 0) or 0), str(pinfo.get("updated_at", "")))
+            loc_key = (int(peers[norm_pid].get("rev", 0) or 0), str(peers[norm_pid].get("updated_at", "")))
+            if norm_pid == bundle_sender:
+                # Authoritative owner publishing their own ref: accept newer or same-rev refresh
+                should_take = inc_key >= loc_key
+            else:
+                # Secondhand cached copy from another colleague's bundle: NEVER clobber on tie!
+                should_take = inc_key > loc_key
+        if should_take:
             merged_peer = copy.deepcopy(pinfo)
             merged_peer.setdefault("peer_slug", norm_pid)
             merged_peer.setdefault("peer_id", norm_pid)
@@ -1148,7 +1167,14 @@ def merge_sync_bundle(project_root: str | Path, remote_bundle: dict[str, Any]) -
             changed = False
             if inc_msgs:
                 loc.setdefault("messages", []).extend(copy.deepcopy(inc_msgs))
-                loc["messages"].sort(key=lambda m: (str(m.get("at", "")), str(m.get("id", ""))))
+                loc["messages"].sort(
+                    key=lambda m: (
+                        int(m.get("round", 1) or 1),
+                        int(m.get("seq", 0) or 0),
+                        str(m.get("at", "")),
+                        str(m.get("id", "")),
+                    )
+                )
                 changed = True
             # Deterministic status precedence: closed > escalated_to_humans > newer (rev, updated_at)
             if rtk.get("status") == "closed" and loc.get("status") != "closed":
@@ -1391,6 +1417,9 @@ def git_sync_remote(
     }
     own_remote_sha = ""
 
+    rc_loc, loc_sha_out, _ = _git_plumbing(canonical, ["rev-parse", "--verify", "--quiet", my_ref])
+    local_own_sha = loc_sha_out.strip() if rc_loc == 0 else ""
+
     rc_ls, ls_out, _ = _git_plumbing(
         canonical, ["for-each-ref", "--format=%(refname) %(objectname)", REMOTE_PEER_REF_PREFIX]
     )
@@ -1403,6 +1432,10 @@ def git_sync_remote(
             slug = rname[len(REMOTE_PEER_REF_PREFIX) + 1 :] if rname.startswith(REMOTE_PEER_REF_PREFIX + "/") else rname
             if slug == prof["peer_slug"]:
                 own_remote_sha = rsha
+                if local_own_sha and local_own_sha == rsha:
+                    # Identical to our already-local ref; no need to re-merge stale secondhand caches
+                    fetched_peers.append(slug)
+                    continue
             remote_bundle = git_sync_read_ref(canonical, ref=rname)
             if remote_bundle:
                 m = merge_sync_bundle(canonical, remote_bundle)
