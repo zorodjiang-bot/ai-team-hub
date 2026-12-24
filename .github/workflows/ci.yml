@@ -13,6 +13,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.10", "3.11", "3.12"]
+        exclude:
+          # Avoid free-tier macOS runner starvation while still testing macOS on Python 3.12
+          - os: macos-latest
+            python-version: "3.10"
+          - os: macos-latest
+            python-version: "3.11"
 
     runs-on: ${{ matrix.os }}
 
@@ -38,4 +44,4 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install .
           ai-team-hub --version
-          ai-team-hub configs > /dev/null || ai-team-hub configs > $null
+          python -c "import json, subprocess; d = json.loads(subprocess.check_output(['ai-team-hub', 'configs'], text=True)); assert 'claude_mcp_json' in d; print('CLI configs OK:', d['mode'])"
