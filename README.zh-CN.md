@@ -2,6 +2,8 @@
 
 > [English](README.md) | **简体中文**
 
+![AI Team Hub — 跨引擎多角色 AI 团队状态控制面](docs/assets/cover-banner.png)
+
 **零第三方依赖、跨 Coding Agent 引擎（T3 Code / Claude Code / Codex / OpenCode / Cursor / Antigravity）的持久化多角色 AI 团队协作体系与研发驾驶舱。**
 
 ---

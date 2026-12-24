@@ -1,5 +1,7 @@
 # AI Team Hub（Team OS）架构设计：面向多 Coding Agent 与多人协作的零依赖状态控制面
 
+![AI Team Hub — 面向多 Coding Agent 与多人协作的零依赖状态控制面](assets/cover-banner.png)
+
 > 项目仓库：[github.com/zorodjiang-bot/ai-team-hub](https://github.com/zorodjiang-bot/ai-team-hub) ｜ 协议：MIT ｜ 运行时：Python 3.10+ 标准库（零第三方依赖，提供 Windows / macOS / Linux 免 Python 独立二进制）
 
 随着 Claude Code、OpenAI Codex、OpenCode、Cursor 与 T3 Code 进入日常工程交付，单仓库同时运行多个 Coding Agent 已成为常态。当并发会话数超过 3 个、开发周期跨越多天、或团队多名工程师混用不同 Agent 客户端并行开发时，瓶颈往往不再是单次代码生成质量，而是**状态管理、上下文衰减与跨节点同步**。

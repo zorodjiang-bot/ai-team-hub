@@ -2,6 +2,8 @@
 
 > **English** | [简体中文](README.zh-CN.md)
 
+![AI Team Hub — Zero-Dependency Multi-Agent Control Plane](docs/assets/cover-banner.png)
+
 **A zero-dependency, engine-agnostic Operating System for persistent multi-role AI coding teams** — built for **Claude Code, OpenAI Codex, OpenCode, Cursor, Antigravity, and T3 Code**.
 
 ---
