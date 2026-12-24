@@ -2,6 +2,18 @@
 
 All notable changes to **AI Team Hub (Team OS)** are documented in this file.
 
+## [2.2.0] - 2026-12-24
+
+### Added
+- **Per-Peer Conflict-Free Git Refs (`refs/ai-team/peers/<slug>`)**: Every developer pushes exclusively to their own hidden ref (eliminating concurrent `non-fast-forward` push contention while still keeping `main` and `feature/*` branches 100% untouched); single `git fetch` pulls all teammates and remains backward-compatible with legacy `refs/ai-team/sync`.
+- **Director Digest & Incremental Diff (`team_sync` `digest` / `ai-team-hub sync digest`)**: Automatically extracts recent commits, DAG task completions, contract changes, and **tracked-only modified file lists** (`--untracked-files=no` privacy guard) for instant "what changed since last check" answers and **cross-colleague file-collision warnings** with zero colleague wait or token burn.
+- **Per-Developer External Director Profile (`peer_profile.json`)**: Configure your display name (`owner_name`), channel slug (`peer_slug`), and which local role serves as your external AI Director proxy right in the Web Cockpit UI or via MCP/CLI — colleagues can address you by name/slug without knowing your internal role IDs.
+- **Cross-Colleague Async Director Tickets (`ask` / `reply` / `close` / `tickets`)**: CRDT append-only message union, automatic delivery into the target colleague's designated Director inbox, **L2 ≤ 2-round automatic human escalation fuse**, and `<untrusted-peer-ticket>` prompt-injection safety boundary.
+- **Sub-50ms Non-Blocking `SessionStart` Hook**: Reads cached colleague tickets and file-collision alerts strictly from local storage and optionally launches a detached, non-interactive background fetch (`GIT_TERMINAL_PROMPT=0`, `BatchMode=yes`).
+
+### Fixed
+- Cross-platform PowerShell CLI smoke test in `.github/workflows/ci.yml` and macOS runner concurrency optimization in CI/Release workflows.
+
 ## [2.1.0] - 2026-12-24
 
 ### Added

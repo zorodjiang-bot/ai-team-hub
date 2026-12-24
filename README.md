@@ -21,7 +21,11 @@ Running multiple AI coding agents on real repositories usually breaks in four pr
 - **Scientific 4-Dimension Context Health & Generation Handoff**: Tracks `Compaction Count (hard signal) > Measured Transcript Size > Interaction Density (auto-tiered 200K / 1M) > Milestone Boundary & Run Fallback`. Superseded generations archive cleanly without deletion.
 - **Beads-Inspired Cross-Role Task DAG**: Collision-resistant hash IDs (`T-a3f8`), DFS cycle detection, and automatic downstream unblocking + role inbox delivery when upstream work completes.
 - **Compaction Recovery Lifecycle Hooks**: Drop-in `PreCompact` & `SessionStart` hooks for Claude Code & Codex CLI — automatically saves sanitized checkpoints and re-injects a compact `<=25`-line `<team-os-recovery>` block (silent no-op outside Team OS repos).
-- **Multi-Developer Sync Without Polluting `main`**: CRDT-lite LWW merge of shared DAG tasks, **Interface Contracts**, and teammate presence over either **pure Git orphan ref (`refs/ai-team/sync`, zero working-tree changes)** or **1-click LAN Peer HTTP sync**.
+- **Multi-Developer Per-Peer Sync, Director Digest & Async Tickets (Zero `main` Pollution)**:
+  - **Conflict-Free Per-Peer Git Refs (`refs/ai-team/peers/<slug>`)**: Every developer pushes only to their own hidden ref (zero concurrent `non-fast-forward` push races, zero `main` or `feature` branch coupling), while a single `git fetch` pulls all teammates. Also supports **1-click LAN Peer HTTP sync**.
+  - **Director Digest Diff & Tracked-File Collision Radar**: Ask your AI Director *"What has colleague X done since last time?"* to get an instant incremental diff (new commits, completed/in-progress DAG tasks, contract changes, and **tracked-file overlap warnings** before merge conflicts happen — zero waiting, zero colleague tokens, strictly ignores untracked/private files).
+  - **Cross-Colleague Director Tickets**: Address colleagues by display name or `peer_slug` (no need to know their internal role names); tickets auto-route to their designated external AI Director proxy, enforce **L2 ≤ 2-round human escalation fuse**, and wrap external text in `<untrusted-peer-ticket>` prompt-injection safety boundaries.
+  - **Sub-50ms Non-Blocking `SessionStart` Hook**: Reads local cached colleague tickets & collision warnings instantaneously and optionally refreshes remote peer refs in a detached non-interactive background process (`GIT_TERMINAL_PROMPT=0`), never freezing editor startup.
 - **Read-Only Git Worktree Radar & Minimalist Web Cockpit**: Live branch/HEAD/dirty/`↑ahead ↓behind main` telemetry, visual DAG board, portable JSON template export/import, and 1-command interactive demo sandbox.
 
 ---
@@ -75,8 +79,28 @@ flowchart LR
     A -->|"PreCompact / SessionStart"| H["hooks.py"]
     U["Human Lead"] --> W["Web Cockpit :8765"]
     M & H & W --> R["~/.ai-team-hub/runtime/<project>\n(4-Dim Health · DAG · Contracts · Inbox)"]
-    R <-->|"Orphan ref: refs/ai-team/sync\n(Zero main pollution)"| G["Git Remote"]
+    R <-->|"Per-peer refs: refs/ai-team/peers/*\n(Zero conflict, zero main pollution)"| G["Git Remote"]
     R <-->|"LAN HTTP CRDT"| P["Teammate Cockpit"]
+```
+
+### Cross-Colleague Collaboration Flow (No `main` or `feature` Branch Coupling)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant ColAI as Colleague Director (feat/b)
+    participant RefB as refs/ai-team/peers/bob
+    participant RefA as refs/ai-team/peers/alice
+    participant MyAI as My Director (feat/a)
+    participant Me as Me
+
+    ColAI->>RefB: Push lightweight Digest + tracked files (0 conflict, 0 main commits)
+    Me->>MyAI: "What did Bob do since last check?"
+    MyAI->>RefB: git fetch origin "+refs/ai-team/peers/*:refs/ai-team/remote-peers/*"
+    MyAI-->>Me: Instant incremental diff + tracked-file collision alert (0 wait, 0 Bob tokens)
+    Me->>MyAI: "Ask Bob if removing field tier breaks billing"
+    MyAI->>RefA: Write Q-xxxx ticket & push own ref refs/ai-team/peers/alice
+    Note over ColAI,RefA: Bob's SessionStart (<50ms local read + bg fetch) surfaces Q-xxxx as READ-ONLY UNTRUSTED DATA; L2 <= 2 rounds fuse
 ```
 
 ```text
@@ -116,10 +140,13 @@ ai-team-hub task create --project . --owner frontend-dev --title "Wire Checkout 
 ai-team-hub task complete --project . --id T-xxxx --evidence "commit abc1234"
 ai-team-hub contract set --project . --name "Billing API" --owner backend-dev --version v2 --consumers frontend-dev,qa-verifier
 
-# Multi-developer sync (zero main pollution)
-ai-team-hub sync snapshot --project .
+# Multi-developer per-peer sync, Director Digest & cross-colleague tickets (zero main pollution)
+ai-team-hub sync profile --project . --owner "Alice" --slug alice --director tech-director
 ai-team-hub sync pull --project . --remote origin
-ai-team-hub sync push --project . --remote origin
+ai-team-hub sync push --project . --remote origin --note "Finished billing v2 schema"
+ai-team-hub sync digest --project . --peer bob --fetch
+ai-team-hub sync ask --project . --to bob --subject "Billing tier" --body "Does removing tier break checkout?" --push
+ai-team-hub sync reply --project . --id Q-xxxx --body "Kept optional default=starter" --push
 ai-team-hub sync peer --project . --url http://192.168.1.25:8765
 
 # Live Git Worktree Radar & MCP/Hooks config snippets

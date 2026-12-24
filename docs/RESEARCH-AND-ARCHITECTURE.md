@@ -47,3 +47,8 @@
      - **通道 A · 纯 Git 孤儿引用 (`refs/ai-team/sync`)**：直接调用底层 Git plumbing（`hash-object` / `mktree` / `commit-tree` / `update-ref`），每次远程拉取合并自动保留双亲（local + remote）实现严格 Fast-Forward 推送，**零工作区脏文件、零 `main` 提交污染**；
      - **通道 B · 局域网点对点 HTTP 双向同步**：无需 Git 远端，同事间通过局域网地址一次请求完成双向 CRDT 合并（任务图、共享接口契约 `Contracts` 与在线分支雷达）。
    - **标准 Python 命名空间包（`ai_team_hub`）**：`pyproject.toml` 规范打包，暴露 `ai-team-hub` / `team-hub-mcp` / `team-hub-install` 三个命令入口，绝不污染用户 `site-packages` 顶层命名空间，并内置 5 秒交互演示沙箱（`ai-team-hub demo --serve`）。
+5. **跨同事“个人总监代理”闭环（v2.2 新增 · 对标 `mcp_agent_mail` / `Entire` / `Beads` 踩坑复盘）**
+   - **每人独占 Git 隐藏通道 (`refs/ai-team/peers/<slug>`)**：借鉴 `Entire`（`refs/entire/checkpoints/*`）并规避单 Ref 并发推送 `non-fast-forward` 冲突以及 `Beads` 隐藏 worktree / Dolt 服务器过重问题；每人只推自己的通道，拉取时单条 `git fetch` 拉全队状态（向下兼容读取旧 `refs/ai-team/sync`），绝不触碰 `main` 或 `feature/*` 分支。
+   - **总监增量简报（Director Digest）+ 已跟踪文件撞车预警**：借鉴 `mcp_agent_mail` 文件租约预警思路，但严格限定 `--untracked-files=no`（仅扫描 Git 已跟踪改动路径，绝不泄露个人未跟踪隐私文件）；支持本地已读游标 `last_seen_cursor` 增量对比，实现“查同事相对上次干了啥”0 等待、0 对方 Token。
+   - **对外身份 & 总监代理映射（`peer_profile.json`）+ 跨同事异步问答工单（Tickets）**：每位成员在 Web Cockpit 指定自己的对外称呼、`peer_slug` 和对外总监代理岗位；队友只需按称呼/`peer_slug` 提问即可自动投递到对方指定总监信箱（无需记住对方内部岗位名）。内置 **L2 ≤ 2 轮自动升级人类熔断**与 `<untrusted-peer-ticket>` 防 Prompt 注入包裹。
+   - **亚 50ms 非阻塞 `SessionStart`**：启动钩子严禁同步阻塞网络拉取，仅本地快读缓存并可选脱离主进程后台 `git fetch`（强制 `GIT_TERMINAL_PROMPT=0` + 非交互 SSH）。
