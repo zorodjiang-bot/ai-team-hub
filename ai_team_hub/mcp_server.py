@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ai_team_hub import __version__, core, hooks
+from ai_team_hub import __version__, core, hooks, schedule_radar
 from ai_team_hub import tasks as task_engine
 from ai_team_hub import team_sync, worktree_radar
 
@@ -36,7 +36,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "team_route",
-        "description": "MANDATORY first-turn front-desk triage for any new/unassigned conversation in a Team OS project (unless the user states an escape phrase). Deterministically routes even brief openers (e.g. 'I have a data request') against project roles and returns target & fallback Director thread links.",
+        "description": "MANDATORY first-turn front-desk triage for any human-opened unassigned conversation in a Team OS project (SKIP for automated scheduled_task/cron/webhook runs — execute those in place; also skip if user states an escape phrase). Deterministically routes even brief openers and returns target & fallback Director thread links.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -215,6 +215,7 @@ def _compact_status(project: str, include_worktrees: bool = True) -> dict[str, A
                 "summary": rt["summary"],
             }
         )
+    sched = schedule_radar.scan_t3_scheduled_tasks(project, roles=bundle["config"].get("roles", []))
     out: dict[str, Any] = {
         "project_key": pkey,
         "project_name": bundle["project_name"],
@@ -222,6 +223,7 @@ def _compact_status(project: str, include_worktrees: bool = True) -> dict[str, A
         "triage_mode": bundle["config"].get("triage", {}).get("mode", "auto_forward"),
         "summary": bundle["summary"],
         "task_summary": tinfo["summary"],
+        "schedule_summary": sched["summary"],
         "contract_count": len(contracts),
         "peer_sync": {
             "local_peer": sync_st["local_peer"],
@@ -232,6 +234,19 @@ def _compact_status(project: str, include_worktrees: bool = True) -> dict[str, A
         },
         "pending_actions": [a for a in bundle["pending_actions"] if a.get("status") == "pending"],
         "roles": roles_brief,
+        "scheduled_tasks": [
+            {
+                "task_id": t["task_id"],
+                "title": t["title"],
+                "enabled": t["enabled"],
+                "schedule_label": t["schedule_label"],
+                "thread_id": t["thread_id"],
+                "fresh_session": t["fresh_session"],
+                "last_run_status": t["last_run_status"],
+                "owner_role_id": t["owner_role_id"],
+            }
+            for t in sched["tasks"]
+        ],
     }
     if include_worktrees:
         out["worktrees"] = worktree_radar.scan_git_worktrees(

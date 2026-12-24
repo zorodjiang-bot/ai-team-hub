@@ -781,6 +781,85 @@ class TestAITeamHubV21(unittest.TestCase):
         self.assertIn("overflow-x: auto;", css)
         self.assertIn("tabular-nums", css)
 
+    def test_v24_automated_scheduled_job_exemption_and_schedule_radar(self) -> None:
+        """Automated scheduled prompts must bypass triage, and T3 SQLite schedule radar must scan read-only."""
+        import sqlite3
+        from ai_team_hub import schedule_radar
+
+        self.core.init_project_team(self.proj_dir, name="AutoOpsApp", template="quant-research")
+        cfg = self.core.load_team_config(self.proj_dir)
+
+        # 1. Automated scheduled-task prompt must NEVER route to R&D roles even if it contains role keywords!
+        sched_prompt = "这是由 T3 触发的工作日 14:35 自动分析任务，运行数据回填与策略报告 --trigger t3"
+        res = self.core.route_request(self.proj_dir, sched_prompt)
+        self.assertEqual(res["decision"], "stay_local")
+        self.assertTrue(res.get("automated_job"))
+        self.assertIsNone(res["target_role_id"])
+
+        # 2. Automation role normalization defaults to non-triage & never-handoff
+        auto_role = self.core.normalize_role(
+            {"role_id": "duty-cron", "display_name": "[值班] 定时作业", "tenure": "automation", "category": "data"}
+        )
+        self.assertEqual(auto_role["tenure"], "automation")
+        self.assertFalse(auto_role["auto_triage_target"])
+        self.assertEqual(auto_role["handoff_mode"], "never")
+
+        # 3. Missing T3 DB returns graceful unavailable radar
+        missing = schedule_radar.scan_t3_scheduled_tasks(self.proj_dir, roles=cfg["roles"], db_path=self.tmp_root / "nope.sqlite")
+        self.assertFalse(missing["available"])
+        self.assertEqual(missing["tasks"], [])
+
+        # 4. Mock T3 SQLite DB returns parsed schedule labels, bound thread metadata, and owner matching
+        mock_db = self.tmp_root / "mock_t3.sqlite"
+        con = sqlite3.connect(mock_db)
+        con.executescript(
+            """
+            CREATE TABLE projection_projects (project_id TEXT, workspace_root TEXT, deleted_at TEXT, archived_at TEXT);
+            CREATE TABLE projection_threads (thread_id TEXT, title TEXT, branch TEXT, archived_at TEXT, updated_at TEXT);
+            CREATE TABLE scheduled_tasks (
+                task_id TEXT, title TEXT, prompt TEXT, enabled INTEGER, schedule_json TEXT,
+                project_id TEXT, thread_id TEXT, thread_mode TEXT, next_run_at TEXT,
+                last_run_at TEXT, last_run_status TEXT, last_run_error TEXT, run_count INTEGER
+            );
+            """
+        )
+        con.execute(
+            "INSERT INTO projection_projects VALUES (?, ?, NULL, NULL)",
+            ("p1", str(self.core.resolve_canonical_root(self.proj_dir))),
+        )
+        con.execute(
+            "INSERT INTO projection_threads VALUES (?, ?, ?, NULL, ?)",
+            ("t-fixed-1", "工作日 14:35 自动报告", "main", "2026-12-24T06:35:00Z"),
+        )
+        con.execute(
+            "INSERT INTO scheduled_tasks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "st-1",
+                "工作日 14:35 数据质量巡检",
+                "检查数据与日线完整性",
+                1,
+                json.dumps({"type": "fixed_time", "timeOfDay": "14:35", "weekdays": [1, 2, 3, 4, 5]}),
+                "p1",
+                "t-fixed-1",
+                "fresh_session",
+                "2026-12-25T06:35:00Z",
+                "2026-12-24T06:35:00Z",
+                "succeeded",
+                None,
+                5,
+            ),
+        )
+        con.commit()
+        con.close()
+
+        radar = schedule_radar.scan_t3_scheduled_tasks(self.proj_dir, roles=cfg["roles"], db_path=mock_db)
+        self.assertTrue(radar["available"])
+        self.assertEqual(radar["summary"]["enabled"], 1)
+        self.assertEqual(radar["tasks"][0]["schedule_label"], "工作日 14:35")
+        self.assertTrue(radar["tasks"][0]["fresh_session"])
+        self.assertEqual(radar["tasks"][0]["owner_role_id"], "data-lead")
+        self.assertEqual(radar["tasks"][0]["run_count"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()

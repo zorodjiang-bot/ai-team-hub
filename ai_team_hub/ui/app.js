@@ -141,6 +141,7 @@ function renderAll() {
   renderKpis();
   renderRoleGrids();
   renderWorktreeRadar();
+  renderScheduleRadar();
   renderDagBoard();
   renderContracts();
   renderSyncPanel();
@@ -332,6 +333,72 @@ function renderWorktreeRadar() {
                 <td>${dirtyHtml}</td>
                 <td>${divHtml}</td>
                 <td class="muted">${escapeHtml(w.last_commit_subject || w.error || "-")}</td>
+              </tr>
+            `;
+          })
+          .join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+function renderScheduleRadar() {
+  const radar = state.bundle.schedule_radar;
+  const wrap = $("scheduleList");
+  const line = $("schedSummaryLine");
+  if (!wrap || !line) return;
+  if (!radar || !radar.available) {
+    line.textContent = "本机未检测到 T3 定时任务数据库（非 T3 环境静默跳过）。";
+    wrap.innerHTML = `<div class="empty">暂无可纳管的 T3 定时作业</div>`;
+    return;
+  }
+  const tasks = radar.tasks || [];
+  const s = radar.summary || {};
+  line.textContent = `共发现 ${s.total || 0} 项定时作业（启用 ${s.enabled || 0} · 已暂停 ${s.disabled || 0}${s.failed ? ` · 异常 ${s.failed}` : ""}）· 定时会话自动豁免前台分诊，不打扰研发岗位`;
+  if (!tasks.length) {
+    wrap.innerHTML = `<div class="empty">当前项目暂未配置 T3 定时作业。</div>`;
+    return;
+  }
+  wrap.innerHTML = `
+    <table class="wt-table">
+      <thead>
+        <tr>
+          <th>定时作业</th>
+          <th>排程与模式</th>
+          <th>归口岗位</th>
+          <th>上次状态</th>
+          <th>绑定线程</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${tasks
+          .map((t) => {
+            const stBadge = !t.enabled
+              ? `<span class="wt-badge wt-behind">已暂停</span>`
+              : t.last_run_status === "succeeded"
+                ? `<span class="wt-badge wt-clean">✓ 正常</span>`
+                : t.last_run_status === "running"
+                  ? `<span class="wt-badge wt-main">● 运行中</span>`
+                  : t.last_run_status === "failed" || t.last_run_status === "error"
+                    ? `<span class="wt-badge wt-dirty">✕ 失败</span>`
+                    : `<span class="wt-badge wt-ahead">待首次触发</span>`;
+            const modeTxt = t.fresh_session ? "固定复用 · freshSession" : t.thread_mode || "独立会话";
+            const threadTxt = t.thread_id
+              ? `${escapeHtml(t.thread_title || t.thread_id.slice(-12))} (${t.run_count || 0}次)`
+              : "待首次绑定";
+            return `
+              <tr>
+                <td>
+                  <div><strong>${escapeHtml(t.title)}</strong></div>
+                  ${t.last_run_error ? `<div class="muted" style="font-size:11px;color:var(--danger)">${escapeHtml(t.last_run_error.slice(0, 120))}</div>` : ""}
+                </td>
+                <td>
+                  <div class="mono">${escapeHtml(t.schedule_label)}</div>
+                  <div class="muted" style="font-size:11px">${escapeHtml(modeTxt)}</div>
+                </td>
+                <td>${escapeHtml(t.owner_display_name || "总监兜底")}</td>
+                <td>${stBadge}</td>
+                <td class="muted mono" style="font-size:11.5px">${threadTxt}</td>
               </tr>
             `;
           })

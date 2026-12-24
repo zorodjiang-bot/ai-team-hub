@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from ai_team_hub import __version__, core, demo, hooks, sync_agent_configs, team_sync, worktree_radar
+from ai_team_hub import __version__, core, demo, hooks, schedule_radar, sync_agent_configs, team_sync, worktree_radar
 from ai_team_hub import tasks as task_engine
 
 UI_DIR = core.resource_path("ui")
@@ -40,6 +40,7 @@ def _build_full_project_view(root: Path) -> dict[str, Any]:
     pkey = bundle["project_key"]
     rt_roles = core.load_runtime_state(pkey).get("roles", {})
     wt = worktree_radar.scan_git_worktrees(root, roles=bundle["config"].get("roles", []), runtime_roles=rt_roles)
+    sched = schedule_radar.scan_t3_scheduled_tasks(root, roles=bundle["config"].get("roles", []))
     t_info = task_engine.list_tasks(root)
     inboxes = core.list_all_inboxes(pkey, unread_only=False)
     unread_count = sum(1 for m in inboxes if not m.get("acked"))
@@ -51,6 +52,7 @@ def _build_full_project_view(root: Path) -> dict[str, Any]:
         r["worktree_status"] = wt["by_role"].get(r["role_id"])
 
     bundle["worktree_radar"] = wt
+    bundle["schedule_radar"] = sched
     bundle["tasks"] = t_info["tasks"]
     bundle["task_summary"] = t_info["summary"]
     bundle["contracts"] = contracts
@@ -64,6 +66,8 @@ def _build_full_project_view(root: Path) -> dict[str, Any]:
     bundle["summary"]["unread_inbox_count"] = unread_count
     bundle["summary"]["worktree_count"] = wt["summary"].get("total", 0)
     bundle["summary"]["dirty_worktree_count"] = wt["summary"].get("dirty_worktrees", 0)
+    bundle["summary"]["scheduled_task_count"] = sched["summary"].get("total", 0)
+    bundle["summary"]["enabled_schedule_count"] = sched["summary"].get("enabled", 0)
     bundle["summary"]["contract_count"] = len(contracts)
     bundle["summary"]["open_peer_tickets"] = sync_tickets.get("summary", {}).get("open_for_me", 0)
     bundle["summary"]["file_collision_count"] = len(sync_status.get("file_collisions") or [])
@@ -165,6 +169,13 @@ class TeamHubHandler(BaseHTTPRequestHandler):
                 cfg = core.load_team_config(root)
                 st = core.load_runtime_state(cfg["project_key"])
                 self._send_json(worktree_radar.scan_git_worktrees(root, roles=cfg.get("roles", []), runtime_roles=st.get("roles", {})))
+                return
+
+            m_sched = _match(path, r"^/api/projects/([^/]+)/schedules$")
+            if m_sched:
+                root = _resolve_project_by_key(m_sched[0])
+                cfg = core.load_team_config(root)
+                self._send_json(schedule_radar.scan_t3_scheduled_tasks(root, roles=cfg.get("roles", [])))
                 return
 
             m_tasks = _match(path, r"^/api/projects/([^/]+)/tasks$")

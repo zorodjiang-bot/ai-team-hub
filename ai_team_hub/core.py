@@ -316,7 +316,7 @@ def normalize_role(role: dict[str, Any]) -> dict[str, Any]:
         category = "dev"
     cat_meta = ROLE_CATEGORIES[category]
     tenure = str(role.get("tenure", "permanent")).strip().lower()
-    if tenure not in ("permanent", "ephemeral"):
+    if tenure not in ("permanent", "ephemeral", "automation"):
         tenure = "permanent"
     short_tag = str(role.get("short_tag") or cat_meta["short"]).strip()
     display_name = str(role.get("display_name") or f"[{short_tag}] {rid}").strip()
@@ -344,9 +344,9 @@ def normalize_role(role: dict[str, Any]) -> dict[str, Any]:
         {"model_binding": model_binding, "handoff_budget": {**budget_raw, "context_tier": context_tier}}
     )
 
-    handoff_mode = str(role.get("handoff_mode") or ("never" if tenure == "ephemeral" else "ask")).strip()
+    handoff_mode = str(role.get("handoff_mode") or ("never" if tenure in ("ephemeral", "automation") else "ask")).strip()
     if handoff_mode not in ("ask", "auto_milestone", "never"):
-        handoff_mode = "never" if tenure == "ephemeral" else "ask"
+        handoff_mode = "never" if tenure in ("ephemeral", "automation") else "ask"
     retire_action = str(role.get("retire_action") or "archive").strip()
     if retire_action not in ("archive", "settle"):
         retire_action = "archive"
@@ -365,7 +365,7 @@ def normalize_role(role: dict[str, Any]) -> dict[str, Any]:
         "owned_paths": _to_list(role.get("owned_paths")),
         "routing_keywords": _to_list(role.get("routing_keywords")),
         "can_merge_main": bool(role.get("can_merge_main", cat_meta["default_can_merge"])),
-        "auto_triage_target": bool(role.get("auto_triage_target", True)),
+        "auto_triage_target": bool(role.get("auto_triage_target", tenure != "automation")),
         "model_binding": model_binding,
         "handoff_budget": {
             "context_tier": context_tier,
@@ -542,7 +542,12 @@ def preset_templates() -> dict[str, dict[str, Any]]:
 
 
 def render_default_role_doc(project_name: str, role: dict[str, Any]) -> str:
-    tenure_cn = "固定岗（长期常驻，满阈值自动换代）" if role["tenure"] == "permanent" else "流动岗（专题交付，完工即归档退场）"
+    if role["tenure"] == "permanent":
+        tenure_cn = "固定岗（长期常驻，满阈值自动换代）"
+    elif role["tenure"] == "automation":
+        tenure_cn = "自动值班岗（定时作业专用，freshSession 零上下文膨胀，免换班、免前台分诊）"
+    else:
+        tenure_cn = "流动岗（专题交付，完工即归档退场）"
     cat_cn = ROLE_CATEGORIES.get(role["category"], {}).get("label", role["category"])
     paths = ", ".join(role["owned_paths"]) or "按当前任务约定"
     goal_line = f"\n- **阶段交付目标**：{role['deliverable_goal']}" if role.get("deliverable_goal") else ""
@@ -921,11 +926,32 @@ def update_heartbeat(
     return cur
 
 
+AUTOMATED_JOB_PATTERN = re.compile(
+    r"(?:由\s*T3\s*触发|T3\s*触发的|scheduled[_\s-]?task|--trigger\s+(?:t3|cron|schedule|windows)"
+    r"|例行.{0,12}维护任务|定时(?:自动)?(?:运行|采集|分析|对账|巡检|维护)任务"
+    r"|cron\s+job|automated\s+scheduled\s+run)",
+    re.IGNORECASE,
+)
+
+
+def is_automated_scheduled_prompt(text: str) -> bool:
+    return bool(AUTOMATED_JOB_PATTERN.search(text or ""))
+
+
 def route_request(project_root: str | Path, text: str) -> dict[str, Any]:
     cfg = load_team_config(project_root)
     st = load_runtime_state(cfg["project_key"])
     triage = cfg.get("triage", {})
     low = (text or "").lower()
+    fallback_id = triage.get("fallback_role_id", "tech-director")
+    fb = next((r for r in cfg["roles"] if r["role_id"] == fallback_id), None)
+    fb_rt = st.get("roles", {}).get(fallback_id, {})
+    fallback_meta = {
+        "fallback_role_id": fb["role_id"] if fb else fallback_id,
+        "fallback_display_name": fb["display_name"] if fb else fallback_id,
+        "fallback_thread_id": fb_rt.get("thread_id", ""),
+        "fallback_thread_link": fb_rt.get("thread_link", ""),
+    }
 
     for esc in triage.get("escape_phrases", []):
         if esc and esc.lower() in low:
@@ -933,8 +959,19 @@ def route_request(project_root: str | Path, text: str) -> dict[str, Any]:
                 "decision": "stay_local",
                 "reason": f"命中逃生口令「{esc}」，按要求在当前对话直接回复。",
                 "target_role_id": None,
+                **fallback_meta,
                 "matches": [],
             }
+
+    if is_automated_scheduled_prompt(text):
+        return {
+            "decision": "stay_local",
+            "automated_job": True,
+            "reason": "检测到自动定时/例行作业触发：免前台分诊，直接在当前作业会话原地执行，严禁转派研发岗位或归档。",
+            "target_role_id": None,
+            **fallback_meta,
+            "matches": [],
+        }
 
     scored: list[dict[str, Any]] = []
     for role in cfg.get("roles", []):
@@ -964,15 +1001,6 @@ def route_request(project_root: str | Path, text: str) -> dict[str, Any]:
 
     scored.sort(key=lambda x: (-x["score"], x["category"] == "lead"))
     non_lead = [m for m in scored if m["category"] != "lead"]
-    fallback_id = triage.get("fallback_role_id", "tech-director")
-    fb = next((r for r in cfg["roles"] if r["role_id"] == fallback_id), None)
-    fb_rt = st.get("roles", {}).get(fallback_id, {})
-    fallback_meta = {
-        "fallback_role_id": fb["role_id"] if fb else fallback_id,
-        "fallback_display_name": fb["display_name"] if fb else fallback_id,
-        "fallback_thread_id": fb_rt.get("thread_id", ""),
-        "fallback_thread_link": fb_rt.get("thread_link", ""),
-    }
 
     if len(non_lead) >= 2 and non_lead[0]["score"] == non_lead[1]["score"]:
         fb_health = compute_health(fb, fb_rt)["level"] if fb else "green"
@@ -1059,6 +1087,7 @@ def load_project_bundle(project_root: str | Path) -> dict[str, Any]:
         "total_roles": len(enriched_roles),
         "permanent_count": sum(1 for r in enriched_roles if r["tenure"] == "permanent"),
         "ephemeral_count": sum(1 for r in enriched_roles if r["tenure"] == "ephemeral"),
+        "automation_count": sum(1 for r in enriched_roles if r["tenure"] == "automation"),
         "active_count": sum(1 for r in enriched_roles if r["runtime"]["status"] == "active"),
         "handoff_alert_count": sum(1 for r in enriched_roles if r["health"]["level"] in ("yellow", "red")),
         "pending_action_count": len(pending_open),
