@@ -38,7 +38,7 @@ def render_rule_block(hub_dir: Path) -> str:
         "## 跨项目 AI 团队协作与前台自动分诊（Team OS）\n"
         "- 若当前工作区根目录（或 Git 主仓库根目录）存在 `.ai-team/team.json`，须按 `~/.agents/skills/team-os/SKILL.md` 执行：\n"
         "  - **先认身份**：核对当前会话是否为 `~/.ai-team-hub/runtime/<project_key>/state.json` 中登记的在岗角色本人；若是本人，严禁二次转派。\n"
-        "  - **前台自动分诊（A 模式）**：若当前为新入口会话且需求命中某岗位或需总监跨模块统筹（且用户未说“别转/原地聊”），在 T3 环境自动转发给对应负责人（运行中用 `mode:\"queue\"`）并归档本临时会话；在独立 CLI 环境写入对应 `inbox/<role_id>.md`。\n"
+        "  - **前台自动分诊（A 模式 · 首轮必查，严禁抢活）**：若当前为新开/未登记岗位的临时会话且用户未说“别转/原地聊”，**首轮必须先调用 `team_route`**，严禁以“需求太模糊/还没说完”为由主观跳过，也严禁自称“我来帮你做”。已含具体诉求则在 T3 自动转发给对应负责人（运行中用 `mode:\"queue\"`）并归档本临时会话（CLI 写入 `inbox/<role_id>.md`）；若仅是开场白无细节，直接贴出目标岗位与总监直达链接引导过去继续聊。\n"
         "  - **四维科学换班**：结合自动压缩次数、实测日志体积、交互密度 `itemCount`（按模型窗口分档）与里程碑边界自查换班，旧代一律归档折叠而非删除。\n"
         f"  - **本机 CLI / MCP 入口**：优先调用 `ai-team-hub` MCP 工具，或运行 `python {hub_dir.as_posix()}/cli.py`\n"
         f"{MARKER_END}\n"

@@ -36,7 +36,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "team_route",
-        "description": "Simulate front-desk triage routing for a user request against project roles and escape phrases.",
+        "description": "MANDATORY first-turn front-desk triage for any new/unassigned conversation in a Team OS project (unless the user states an escape phrase). Deterministically routes even brief openers (e.g. 'I have a data request') against project roles and returns target & fallback Director thread links.",
         "inputSchema": {
             "type": "object",
             "properties": {

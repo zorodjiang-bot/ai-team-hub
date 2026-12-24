@@ -965,10 +965,17 @@ def route_request(project_root: str | Path, text: str) -> dict[str, Any]:
     scored.sort(key=lambda x: (-x["score"], x["category"] == "lead"))
     non_lead = [m for m in scored if m["category"] != "lead"]
     fallback_id = triage.get("fallback_role_id", "tech-director")
+    fb = next((r for r in cfg["roles"] if r["role_id"] == fallback_id), None)
+    fb_rt = st.get("roles", {}).get(fallback_id, {})
+    fallback_meta = {
+        "fallback_role_id": fb["role_id"] if fb else fallback_id,
+        "fallback_display_name": fb["display_name"] if fb else fallback_id,
+        "fallback_thread_id": fb_rt.get("thread_id", ""),
+        "fallback_thread_link": fb_rt.get("thread_link", ""),
+    }
 
     if len(non_lead) >= 2 and non_lead[0]["score"] == non_lead[1]["score"]:
-        fb = next((r for r in cfg["roles"] if r["role_id"] == fallback_id), None)
-        fb_rt = st.get("roles", {}).get(fallback_id, {})
+        fb_health = compute_health(fb, fb_rt)["level"] if fb else "green"
         return {
             "decision": "route_to_role",
             "mode": triage.get("mode", "auto_forward"),
@@ -977,11 +984,16 @@ def route_request(project_root: str | Path, text: str) -> dict[str, Any]:
             "target_display_name": fb["display_name"] if fb else non_lead[0]["display_name"],
             "target_thread_id": fb_rt.get("thread_id", ""),
             "target_thread_link": fb_rt.get("thread_link", ""),
+            "target_health": fb_health,
+            **fallback_meta,
             "matches": scored,
         }
 
     if scored:
         top = scored[0]
+        top_role = next((r for r in cfg["roles"] if r["role_id"] == top["role_id"]), None)
+        top_rt = st.get("roles", {}).get(top["role_id"], {})
+        top_health = compute_health(top_role, top_rt)["level"] if top_role else "green"
         return {
             "decision": "route_to_role",
             "mode": triage.get("mode", "auto_forward"),
@@ -990,14 +1002,17 @@ def route_request(project_root: str | Path, text: str) -> dict[str, Any]:
             "target_display_name": top["display_name"],
             "target_thread_id": top["thread_id"],
             "target_thread_link": top["thread_link"],
+            "target_health": top_health,
+            **fallback_meta,
             "matches": scored,
         }
 
     return {
         "decision": "stay_local_or_director",
         "mode": triage.get("mode", "auto_forward"),
-        "reason": "未命中特定岗位关键词：纯咨询/一次性小活原地回答；若为跨模块工程需求，交由总控岗位。",
+        "reason": "未命中特定岗位关键词：纯咨询/一次性小活原地回答；若为工程需求或开场白，请直接引导至总控岗位。",
         "target_role_id": None,
+        **fallback_meta,
         "matches": [],
     }
 

@@ -38,13 +38,18 @@ ai-team-hub worktrees --project .
 
 ---
 
-## 三、前台自动分诊协议（A 模式）
+## 三、前台自动分诊协议（A 模式 · 首轮必查，严禁抢活）
 
 1. **先认身份（防死循环）**：查 `team_status` / `cli.py status`。若当前会话已是登记在岗角色本人，**严禁二次转派**。
-2. **逃生门**：用户说了“别转 / 原地聊 / 就在这聊”或纯概念闲聊 → 原地直接回答。
-3. **自动转派**：调 `team_route` 匹配岗位（跨多模块归 `fallback_role_id`）：
-   - T3 环境：先 `t3_thread_read` 核查状态，运行中用 `t3_thread_send(mode: "queue")`，空闲用 `mode: "auto"`，回复 verbatim 链接后将本临时入口对话 `archive`。
-   - 独立 CLI 环境：通过 `team_inbox(action: "send")` 写入目标岗位信箱并提示用户。
+2. **逃生门**：用户明说了“别转 / 原地聊 / 就在这聊 / 不要转” → 原地直接回答。
+3. **首轮强制调用 `team_route`（严禁脑补跳过）**：只要当前是未登记的新对话且未命中逃生口令，**第一轮必须先调用 `team_route(text=用户原话)`** 由程序决定归属，绝不允许模型自行判断“需求太模糊/还没说完”而跳过分诊，也绝不允许临时对话自称“说清楚了我就能直接开始”。
+4. **按消息完整度分流处理**：
+   - **已含具体任务/问题**（`route_to_role` 命中单岗，或跨多模块归 `fallback_role_id`）：
+     - T3 环境：先 `t3_thread_read` 核查状态，运行中用 `t3_thread_send(mode: "queue")`，空闲用 `mode: "auto"`，回复 verbatim 链接后将本临时入口对话 `archive`。
+     - 独立 CLI 环境：通过 `team_inbox(action: "send")` 写入目标岗位信箱并提示用户。
+   - **仅是开场白/尚无细节**（如“我有一个数据需求”“想改下策略”）：
+     - **严禁在临时对话里冒充执行人承接需求**。直接回复：已按 Team OS 匹配到对应负责人，贴出目标岗位的 verbatim `target_thread_link`（以及 `fallback_thread_link` 总监直达链接）请用户直接点进去提细节，或告知“直接在这补充具体内容我帮你一键转过去”；若 `target_health` 为 `red`，顺带提醒对方上下文已满载可先换班。
+   - **纯概念闲聊**（`stay_local_or_director` 且不涉及项目改动）：原地简答，同时附 `fallback_thread_link` 供需要统筹时一键转总监。
 
 ---
 

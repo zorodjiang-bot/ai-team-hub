@@ -118,7 +118,13 @@ class TestAITeamHubV21(unittest.TestCase):
         raw_cfg = json.loads((self.proj_dir / ".ai-team" / "team.json").read_text(encoding="utf-8"))
         self.assertNotIn("project_root", raw_cfg)
 
-        self.assertEqual(self.core.route_request(self.proj_dir, "请帮我优化卡牌数值和结算规则")["target_role_id"], "gameplay-lead")
+        routed = self.core.route_request(self.proj_dir, "请帮我优化卡牌数值和结算规则")
+        self.assertEqual(routed["target_role_id"], "gameplay-lead")
+        self.assertEqual(routed["fallback_role_id"], "tech-director")
+        self.assertIn("target_health", routed)
+        unmatched = self.core.route_request(self.proj_dir, "我有一个新想法")
+        self.assertEqual(unmatched["decision"], "stay_local_or_director")
+        self.assertEqual(unmatched["fallback_role_id"], "tech-director")
         self.assertEqual(self.core.route_request(self.proj_dir, "别转，我就在这随便聊聊")["decision"], "stay_local")
         self.assertTrue(self.core.delete_role(self.proj_dir, "ui-sprint"))
 
