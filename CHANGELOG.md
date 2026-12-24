@@ -2,6 +2,11 @@
 
 All notable changes to **AI Team Hub (Team OS)** are documented in this file.
 
+## [2.2.2] - 2026-12-24
+
+### Fixed
+- **Resilient Cross-Platform Release Pipeline**: Switched macOS runner to `macos-14` and decoupled `build-macos` from mandatory `build-core` (Linux/Windows) in `.github/workflows/release.yml` so GitHub hosted macOS runner outages never block publishing verified standalone binaries.
+
 ## [2.2.1] - 2026-12-24
 
 ### Fixed
