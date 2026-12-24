@@ -2,6 +2,14 @@
 
 All notable changes to **AI Team Hub (Team OS)** are documented in this file.
 
+## [2.3.0] - 2026-12-24
+
+### Changed
+- **Web Cockpit v2.3 Full UI/UX Redesign (Linear × Vercel Geist × shadcn/ui)**:
+  - Replaced cramped horizontal tabs with a **persistent 240px sidebar navigation rail** (mobile collapsible drawer) splitting the workspace into 5 crisp, single-purpose views: `Overview & Roles`, `Task DAG & Contracts`, `Cross-Colleague Sync`, `Front-Desk Triage & Templates`, and `Activity, Inbox & MCP Setup`.
+  - Fixed root CSS Grid layout-shift bug (`1fr` -> `minmax(0, 1fr)` + `min-width: 0` on all grid/flex containers + internal scroll on `.code-box`), guaranteeing **0px horizontal column squeezing or layout jump** when switching long CLI commands vs JSON snippets.
+  - Upgraded to calibrated neutral monochrome surfaces, 1px hairline borders, `tabular-nums` metrics, dark/light theme persistence, and replaced browser `window.prompt()` popups with native design-system modals (`Ask Colleague`, `Reply Ticket`, `Complete Task`).
+
 ## [2.2.2] - 2026-12-24
 
 ### Fixed

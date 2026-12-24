@@ -757,6 +757,24 @@ class TestAITeamHubV21(unittest.TestCase):
         finally:
             self.core.utc_now = orig_now
 
+    def test_v23_web_cockpit_ui_integrity_and_zero_overflow_guards(self) -> None:
+        """Guard Web Cockpit against missing DOM IDs, raw grid overflow, and native prompt() regressions."""
+        import re
+
+        ui_dir = self.core.resource_path("ui")
+        html = (ui_dir / "index.html").read_text(encoding="utf-8")
+        css = (ui_dir / "app.css").read_text(encoding="utf-8")
+        js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+        html_ids = set(re.findall(r'id="([^"]+)"', html))
+        js_ids = set(re.findall(r'\$\("([^"]+)"\)', js))
+        self.assertEqual(sorted(js_ids - html_ids), [], "app.js references DOM IDs missing in index.html")
+        self.assertNotIn("prompt(", js, "Use native design-system modals instead of ugly browser prompt()")
+        self.assertIn("minmax(0, 1fr)", css)
+        self.assertIn("min-width: 0;", css)
+        self.assertIn("overflow-x: auto;", css)
+        self.assertIn("tabular-nums", css)
+
 
 if __name__ == "__main__":
     unittest.main()

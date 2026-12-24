@@ -1,21 +1,55 @@
+const VIEW_META = {
+  roles: {
+    title: "总览与岗位",
+    subtitle: "固定/流动岗位编制、四维上下文健康度与 Git Worktree 实时雷达",
+  },
+  tasks: {
+    title: "任务 DAG 与契约",
+    subtitle: "跨岗位前置依赖看板（完工自动解锁）与共享接口契约",
+  },
+  sync: {
+    title: "跨同事协同",
+    subtitle: "每人独占 Git 隐藏通道（零污染 main）、总监增量简报与 L2 熔断工单",
+  },
+  triage: {
+    title: "前台分诊与模板",
+    subtitle: "Mode A/B 新对话自动派单规则、实时路由模拟与便携团队模板",
+  },
+  ops: {
+    title: "动态、信箱与接入",
+    subtitle: "T3 待执行队列、跨岗位信箱、审计时间轴与 MCP / Hooks 配置中心",
+  },
+};
+
+const urlTab = new URLSearchParams(window.location.search).get("tab");
 const state = {
   hub: null,
   currentKey: null,
   bundle: null,
+  activeTab: (urlTab && VIEW_META[urlTab]) ? urlTab : (localStorage.getItem("ath_tab") || "roles"),
   editingRoleId: null,
   docRoleId: null,
+  completingTaskId: null,
+  replyingTicketId: null,
   activeCfgTab: "claude_cli_cmd",
   taskRoleFilter: "",
 };
 
 const $ = (id) => document.getElementById(id);
 
+function initTheme() {
+  const saved = localStorage.getItem("ath_theme");
+  if (saved === "light" || saved === "dark") {
+    document.documentElement.dataset.theme = saved;
+  }
+}
+
 function showToast(msg) {
   const el = $("toast");
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => el.classList.add("hidden"), 3000);
+  showToast._t = setTimeout(() => el.classList.add("hidden"), 3200);
 }
 
 async function api(url, opts = {}) {
@@ -41,8 +75,31 @@ function extractThreadUrl(linkMd) {
   return m ? m[1] : "";
 }
 
+function setActiveTab(tabKey) {
+  const key = VIEW_META[tabKey] ? tabKey : "roles";
+  state.activeTab = key;
+  localStorage.setItem("ath_tab", key);
+  document.querySelectorAll(".nav-item[data-tab]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === key);
+  });
+  document.querySelectorAll(".tab-panel").forEach((p) => {
+    p.classList.toggle("active", p.id === `panel-${key}`);
+  });
+  $("topbarTitle").textContent = VIEW_META[key].title;
+  $("topbarSubtitle").textContent = VIEW_META[key].subtitle;
+  closeMobileSidebar();
+}
+
+function closeMobileSidebar() {
+  $("sidebar")?.classList.remove("open");
+  $("sidebarScrim")?.classList.remove("open");
+}
+
 async function loadHub(selectKey = null) {
   state.hub = await api("/api/hub");
+  if (state.hub?.version && $("brandVer")) {
+    $("brandVer").textContent = `v${state.hub.version}`;
+  }
   const sel = $("projectSelect");
   sel.innerHTML = "";
   const initialized = state.hub.projects.filter((p) => p.initialized);
@@ -75,7 +132,7 @@ async function loadProject(pkey) {
 
 function renderEmptyHub() {
   $("kpiStrip").innerHTML = "";
-  $("permanentGrid").innerHTML = `<div class="empty">点击顶部「+ 接入项目」，30 秒初始化你的第一支 AI 团队。</div>`;
+  $("permanentGrid").innerHTML = `<div class="empty">点击左侧「+ 接入 / 新建项目」，30 秒初始化你的第一支 AI 团队。</div>`;
   $("ephemeralGrid").innerHTML = "";
 }
 
@@ -92,56 +149,49 @@ function renderAll() {
   renderActivityPanel();
 }
 
+function setBadge(id, count) {
+  const el = $(id);
+  if (!el) return;
+  if (count > 0) {
+    el.textContent = count;
+    el.classList.remove("hidden");
+  } else {
+    el.classList.add("hidden");
+  }
+}
+
 function renderKpis() {
-  const s = state.bundle.summary;
+  const s = state.bundle.summary || {};
   const ts = state.bundle.task_summary || {};
-  const badge = $("pendingBadge");
-  if (s.pending_action_count > 0) {
-    badge.textContent = s.pending_action_count;
-    badge.classList.remove("hidden");
-  } else {
-    badge.classList.add("hidden");
-  }
-  const rtBadge = $("readyTaskBadge");
-  if ((ts.ready || 0) > 0) {
-    rtBadge.textContent = ts.ready;
-    rtBadge.classList.remove("hidden");
-  } else {
-    rtBadge.classList.add("hidden");
-  }
-  const inBadge = $("unreadInboxBadge");
-  if ((s.unread_inbox_count || 0) > 0) {
-    inBadge.textContent = s.unread_inbox_count;
-    inBadge.classList.remove("hidden");
-  } else {
-    inBadge.classList.add("hidden");
-  }
+  const tks = state.bundle.sync_ticket_summary || {};
+  const peerAlerts = (tks.open_for_me || 0) + (s.file_collision_count || 0);
+
+  if ($("navRoleCount")) $("navRoleCount").textContent = s.total_roles || 0;
+  setBadge("pendingBadge", s.pending_action_count || 0);
+  setBadge("readyTaskBadge", ts.ready || 0);
+  setBadge("unreadInboxBadge", s.unread_inbox_count || 0);
+  setBadge("peerAlertBadge", peerAlerts);
 
   $("kpiStrip").innerHTML = `
     <div class="kpi-card">
-      <div class="kpi-label">在岗 / 总编制</div>
-      <div class="kpi-val">${s.active_count} <span class="muted">/ ${s.total_roles}</span></div>
-      <div class="kpi-sub">固定 ${s.permanent_count} · 流动 ${s.ephemeral_count}</div>
+      <div class="kpi-label"><span>在岗 / 总编制</span><span class="dot ${s.active_count ? "dot-green" : "dot-idle"}"></span></div>
+      <div class="kpi-val">${s.active_count || 0} <span class="muted">/ ${s.total_roles || 0}</span></div>
+      <div class="kpi-sub">固定 ${s.permanent_count || 0} · 流动 ${s.ephemeral_count || 0}</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">上下文换班提醒</div>
-      <div class="kpi-val" style="color:${s.handoff_alert_count ? "var(--amber)" : "var(--green)"}">${s.handoff_alert_count}</div>
-      <div class="kpi-sub">${s.handoff_alert_count ? "四维检测有岗位达预警线" : "全员上下文健康"}</div>
+      <div class="kpi-label"><span>上下文换班预警</span><span class="dot ${s.handoff_alert_count ? "dot-yellow" : "dot-green"}"></span></div>
+      <div class="kpi-val" style="color:${s.handoff_alert_count ? "var(--amber)" : "var(--text)"}">${s.handoff_alert_count || 0}</div>
+      <div class="kpi-sub">${s.handoff_alert_count ? "四维指标有岗位触达阈值" : "全员上下文窗口健康"}</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">DAG 任务进度</div>
+      <div class="kpi-label"><span>DAG 任务进度</span><span class="dot ${(ts.blocked || 0) ? "dot-yellow" : "dot-green"}"></span></div>
       <div class="kpi-val">${ts.ready || 0} <span class="muted">就绪 / ${ts.blocked || 0} 阻塞</span></div>
-      <div class="kpi-sub">进行中 ${ts.in_progress || 0} · 已完工 ${ts.done || 0}</div>
+      <div class="kpi-sub">进行中 ${ts.in_progress || 0} · 已完工 ${ts.done || 0} · 契约 ${s.contract_count || 0}</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">Git Worktree 雷达</div>
+      <div class="kpi-label"><span>Worktree 与协同</span><span class="dot ${peerAlerts ? "dot-red" : (s.dirty_worktree_count ? "dot-yellow" : "dot-green")}"></span></div>
       <div class="kpi-val">${s.worktree_count || 0} <span class="muted">工作树</span></div>
-      <div class="kpi-sub">${s.dirty_worktree_count ? `${s.dirty_worktree_count} 个存在未提交改动` : "全部工作区干净"}</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">队列 / 未读信箱</div>
-      <div class="kpi-val" style="color:${(s.pending_action_count + (s.unread_inbox_count || 0)) ? "var(--amber)" : "var(--text)"}">${s.pending_action_count} <span class="muted">/ ${s.unread_inbox_count || 0}</span></div>
-      <div class="kpi-sub">待总监同步 · 跨岗通知</div>
+      <div class="kpi-sub">${s.file_collision_count ? `⚠ ${s.file_collision_count} 处文件撞车预警` : (s.dirty_worktree_count ? `${s.dirty_worktree_count} 个含未提交改动` : "全部工作区干净")}</div>
     </div>
   `;
 }
@@ -152,69 +202,69 @@ function renderWorktreeChip(wt) {
     ? `<span class="wt-badge wt-dirty">● ${wt.dirty_count} 脏文件</span>`
     : `<span class="wt-badge wt-clean">✓ 干净</span>`;
   const divTag = (wt.ahead_main > 0 || wt.behind_main > 0)
-    ? `<span class="wt-badge ${wt.behind_main > 0 ? "wt-behind" : "wt-ahead"}">↑${wt.ahead_main} ↓${wt.behind_main} main</span>`
-    : (wt.is_main ? `<span class="wt-badge wt-main">主仓</span>` : `<span class="wt-badge wt-clean">与 main 对齐</span>`);
+    ? `<span class="wt-badge ${wt.behind_main > 0 ? "wt-behind" : "wt-ahead"}">↑${wt.ahead_main} ↓${wt.behind_main}</span>`
+    : (wt.is_main ? `<span class="wt-badge wt-main">主仓</span>` : `<span class="wt-badge wt-clean">对齐 main</span>`);
   return `
     <div class="wt-strip">
-      <span class="mono wt-branch">🌿 ${escapeHtml(wt.branch)} <span class="muted">@${escapeHtml(wt.head_short)}</span></span>
+      <span class="mono wt-branch" title="${escapeHtml(wt.branch)}">${escapeHtml(wt.branch)} <span class="muted">@${escapeHtml(wt.head_short)}</span></span>
       <div class="wt-badges">${dirtyTag}${divTag}</div>
     </div>
   `;
 }
 
 function renderRoleCard(r) {
-  const cat = state.bundle.categories[r.category] || { label: r.category, color: "#6366f1" };
+  const cat = state.bundle.categories[r.category] || { label: r.category, color: "#5e6ad2" };
   const rt = r.runtime;
   const h = r.health;
   const eff = h.effective_budget || r.handoff_budget;
   const url = extractThreadUrl(rt.thread_link);
-  const kws = (r.routing_keywords || []).slice(0, 6).join(" · ");
+  const kws = (r.routing_keywords || []).slice(0, 5).join(" · ");
   const reasons = (h.trigger_reasons || []).join("；");
 
   return `
     <article class="role-card ${rt.status === "retired" ? "retired" : ""}">
       <div class="role-top">
-        <div>
+        <div style="min-width:0">
           <div class="role-title-row">
+            <span class="dot dot-${h.level}"></span>
             <span class="role-title">${escapeHtml(rt.live_title)}</span>
             ${r.pinned ? `<span class="pin-icon" title="置顶核心入口">★</span>` : ""}
           </div>
           <div class="meta-tags mt-sm">
-            <span class="pill" style="border-color:${cat.color}55;color:${cat.color}">${escapeHtml(cat.label)}</span>
-            <span class="pill"><span class="dot dot-${h.level}"></span>${escapeHtml(h.label)}</span>
-            <span class="pill">${escapeHtml(h.tier_label || "1M 档")}</span>
+            <span class="pill" style="border-color:${cat.color}44;color:${cat.color}">${escapeHtml(cat.label)}</span>
+            <span class="pill">${escapeHtml(h.label)} · ${escapeHtml(h.tier_label || "1M")}</span>
             ${rt.compaction_count > 0 ? `<span class="pill pill-warn">压缩 ×${rt.compaction_count}</span>` : ""}
-            ${rt.transcript_kb > 0 ? `<span class="pill">${rt.transcript_kb} KB</span>` : ""}
+            ${rt.transcript_kb > 0 ? `<span class="pill mono">${rt.transcript_kb}KB</span>` : ""}
           </div>
         </div>
         <span class="meta-chip mono">${escapeHtml(r.role_id)}</span>
       </div>
 
-      <p class="role-mission">${escapeHtml(r.mission)}</p>
+      <p class="role-mission" title="${escapeHtml(r.mission)}">${escapeHtml(r.mission)}</p>
       ${renderWorktreeChip(r.worktree_status)}
       ${reasons ? `<div class="reason-strip reason-${h.level}"><strong>换班信号：</strong>${escapeHtml(reasons)}</div>` : ""}
-      ${r.deliverable_goal ? `<div class="role-summary"><strong>阶段目标：</strong>${escapeHtml(r.deliverable_goal)}</div>` : ""}
-      ${rt.summary ? `<div class="role-summary"><strong>当前状态：</strong>${escapeHtml(rt.summary)}</div>` : ""}
+      ${r.deliverable_goal ? `<div class="role-summary"><strong>交付目标：</strong>${escapeHtml(r.deliverable_goal)}</div>` : ""}
+      ${rt.summary ? `<div class="role-summary"><strong>当前进展：</strong>${escapeHtml(rt.summary)}</div>` : ""}
 
       <div class="meters">
         <div>
-          <div class="meter-label"><span>交互密度（主）</span><span>${rt.item_count} / ${eff.max_items}</span></div>
+          <div class="meter-label"><span>交互密度</span><span>${rt.item_count} / ${eff.max_items}</span></div>
           <div class="bar"><div class="bar-fill fill-${h.level}" style="width:${h.item_pct}%"></div></div>
         </div>
         <div>
-          <div class="meter-label"><span>对话轮数（辅）</span><span>${rt.run_count} / ${eff.max_runs}</span></div>
+          <div class="meter-label"><span>对话轮数</span><span>${rt.run_count} / ${eff.max_runs}</span></div>
           <div class="bar"><div class="bar-fill fill-${h.level}" style="width:${h.run_pct}%"></div></div>
         </div>
       </div>
 
       <div class="meta-tags">
-        <span class="meta-chip">${escapeHtml(r.model_binding.provider)} · ${escapeHtml(r.model_binding.model)}</span>
+        <span class="meta-chip mono">${escapeHtml(r.model_binding.provider)}/${escapeHtml(r.model_binding.model)}</span>
         <span class="meta-chip">${escapeHtml(r.workspace_mode)}</span>
       </div>
-      ${kws ? `<div class="sub">分诊词：${escapeHtml(kws)}</div>` : ""}
+      ${kws ? `<div class="muted" style="font-size:11.5px">分诊词：${escapeHtml(kws)}</div>` : ""}
 
       <div class="role-actions">
-        <button class="btn btn-secondary btn-xs" data-act="edit" data-id="${escapeHtml(r.role_id)}">编辑岗位</button>
+        <button class="btn btn-secondary btn-xs" data-act="edit" data-id="${escapeHtml(r.role_id)}">编辑</button>
         <button class="btn btn-ghost btn-xs" data-act="doc" data-id="${escapeHtml(r.role_id)}">交接记忆</button>
         ${
           r.tenure === "permanent"
@@ -238,7 +288,7 @@ function renderRoleGrids() {
     : `<div class="empty">暂无固定岗位，点击右上角新增。</div>`;
   $("ephemeralGrid").innerHTML = eph.length
     ? eph.map(renderRoleCard).join("")
-    : `<div class="empty">当前没有进行中的流动岗位。遇到临时专题时随时拉起，做完一键退场归档。</div>`;
+    : `<div class="empty">当前没有进行中的流动岗位。遇到临时专题时随时拉起，做完一键归档退场。</div>`;
 }
 
 function renderWorktreeRadar() {
@@ -274,7 +324,10 @@ function renderWorktreeRadar() {
               : `<span class="wt-badge ${w.behind_main > 0 ? "wt-behind" : "wt-ahead"}">↑${w.ahead_main} / ↓${w.behind_main}</span>`;
             return `
               <tr>
-                <td><div class="mono"><strong>${escapeHtml(w.branch || "(detached)")}</strong> <span class="muted">${escapeHtml(w.head_short)}</span></div><div class="muted mono" style="font-size:11px">${escapeHtml(w.path)}</div></td>
+                <td>
+                  <div class="mono"><strong>${escapeHtml(w.branch || "(detached)")}</strong> <span class="muted">${escapeHtml(w.head_short)}</span></div>
+                  <div class="muted mono" style="font-size:11px;word-break:break-all">${escapeHtml(w.path)}</div>
+                </td>
                 <td>${escapeHtml(rolesTxt)}</td>
                 <td>${dirtyHtml}</td>
                 <td>${divHtml}</td>
@@ -303,19 +356,19 @@ function renderDagBoard() {
   const roleMap = Object.fromEntries((state.bundle.roles || []).map((r) => [r.role_id, r.display_name]));
   const allTasks = (state.bundle.tasks || []).filter((t) => !curVal || t.owner_role === curVal);
   const cols = [
-    { key: "in_progress", title: "进行中", cls: "col-prog" },
-    { key: "ready", title: "就绪可认领 (Ready)", cls: "col-ready" },
-    { key: "blocked", title: "等待上游 (Blocked)", cls: "col-blocked" },
-    { key: "done", title: "已完工", cls: "col-done" },
+    { key: "in_progress", title: "进行中", dot: "dot-yellow" },
+    { key: "ready", title: "就绪可认领", dot: "dot-green" },
+    { key: "blocked", title: "等待上游", dot: "dot-red" },
+    { key: "done", title: "已完工", dot: "dot-idle" },
   ];
 
   $("dagBoard").innerHTML = cols
     .map((c) => {
       const items = allTasks.filter((t) => t.effective_status === c.key);
       return `
-        <div class="dag-col ${c.cls}">
+        <div class="dag-col">
           <div class="dag-col-head">
-            <span>${c.title}</span>
+            <span class="dag-col-title"><span class="dot ${c.dot}"></span>${c.title}</span>
             <span class="badge badge-muted">${items.length}</span>
           </div>
           <div class="dag-col-body">
@@ -327,7 +380,7 @@ function renderDagBoard() {
                         .map((b) => `<span class="dep-chip">等 ${escapeHtml(b.id)} (${escapeHtml(roleMap[b.owner_role] || b.owner_role)})</span>`)
                         .join("");
                       const unlocks = (t.blocks || []).length
-                        ? `<div class="muted" style="font-size:11.5px">完工后解锁：${escapeHtml(t.blocks.join(", "))}</div>`
+                        ? `<div class="muted" style="font-size:11.5px">完工解锁：${escapeHtml(t.blocks.join(", "))}</div>`
                         : "";
                       return `
                         <div class="task-card">
@@ -344,7 +397,7 @@ function renderDagBoard() {
                           <div class="task-actions">
                             ${c.key === "ready" ? `<button class="btn btn-secondary btn-xs" data-tact="claim" data-tid="${escapeHtml(t.id)}">认领开工</button>` : ""}
                             ${c.key === "in_progress" || c.key === "ready" ? `<button class="btn btn-primary btn-xs" data-tact="complete" data-tid="${escapeHtml(t.id)}">标记完工</button>` : ""}
-                            ${c.key === "done" ? `<button class="btn btn-ghost btn-xs" data-tact="reopen" data-tid="${escapeHtml(t.id)}">重新打开</button>` : ""}
+                            ${c.key === "done" ? `<button class="btn btn-ghost btn-xs" data-tact="reopen" data-tid="${escapeHtml(t.id)}">重开</button>` : ""}
                             <button class="btn btn-ghost btn-xs" data-tact="delete" data-tid="${escapeHtml(t.id)}">删除</button>
                           </div>
                         </div>
@@ -374,14 +427,14 @@ function renderContracts() {
     <div class="contract-card">
       <div class="task-top">
         <span class="mono task-id">${escapeHtml(c.id)}</span>
-        <span class="pill">${escapeHtml(c.version)}</span>
+        <span class="pill mono">${escapeHtml(c.version)}</span>
         <span class="wt-badge ${c.status === "agreed" ? "wt-clean" : c.status === "draft" ? "wt-dirty" : "wt-behind"}">${escapeHtml(c.status)}</span>
       </div>
       <div class="task-title">${escapeHtml(c.name)}</div>
       <div class="task-desc">${escapeHtml(c.summary)}</div>
       <div class="meta-tags">
         <span class="meta-chip">负责：${escapeHtml(roleMap[c.owner_role] || c.owner_role)}</span>
-        ${(c.consumers || []).length ? `<span class="meta-chip">消费方：${escapeHtml(c.consumers.join(", "))}</span>` : ""}
+        ${(c.consumers || []).length ? `<span class="meta-chip">消费：${escapeHtml(c.consumers.join(", "))}</span>` : ""}
         ${c.schema_or_path ? `<span class="meta-chip mono">${escapeHtml(c.schema_or_path)}</span>` : ""}
       </div>
       <div class="task-actions">
@@ -397,28 +450,33 @@ function renderSyncPanel() {
   const ss = state.bundle.sync_status || {};
   const prof = state.bundle.peer_profile || ss.profile || {};
   const line = $("syncStatusLine");
-  const collCount = (ss.file_collisions || []).length;
-  const collHtml = collCount
-    ? ` · <span style="color:var(--amber)"><strong>⚠ 检测到 ${collCount} 位同事正在修改相同已跟踪文件</strong></span>`
-    : "";
   line.innerHTML = ss.has_local_ref
-    ? `我的独占通道 <code>${escapeHtml(ss.local_ref || ss.ref)}</code> 已就绪（<code>${escapeHtml(ss.ref_commit)}</code>，零冲突、不碰 <code>main</code>）${collHtml}`
-    : `尚无本地 <code>${escapeHtml(ss.local_ref || "refs/ai-team/peers/me")}</code> 快照；点「本地快照」或「推送我的状态」即生成（不碰代码或 <code>main</code>）。${collHtml}`;
+    ? `当前独占通道 <code>${escapeHtml(ss.local_ref || ss.ref)}</code> 已就绪（<code class="mono">${escapeHtml(ss.ref_commit)}</code> · 零冲突、绝不碰 <code>main</code>）。`
+    : `尚无本地 <code>${escapeHtml(ss.local_ref || "refs/ai-team/peers/me")}</code> 快照；点右上角「本地快照」或「推送我的通道」即可生成。`;
 
-  if ($("profOwnerName")) {
-    $("profOwnerName").value = prof.owner_name || "";
-    $("profPeerSlug").value = prof.peer_slug || "";
-    $("profAutoFetch").checked = prof.auto_fetch_on_session_start !== false;
-    const dSel = $("profDirectorRole");
-    dSel.innerHTML = "";
-    (state.bundle.roles || []).forEach((r) => {
-      const opt = document.createElement("option");
-      opt.value = r.role_id;
-      opt.textContent = `${r.display_name} (${r.role_id})`;
-      dSel.appendChild(opt);
-    });
-    if (prof.director_role_id) dSel.value = prof.director_role_id;
+  const banner = $("collisionBanner");
+  const colls = ss.file_collisions || [];
+  if (colls.length) {
+    banner.classList.remove("hidden");
+    banner.innerHTML =
+      `<strong>⚠ 已跟踪文件修改撞车预警：</strong>` +
+      colls.map((c) => `${escapeHtml(c.owner_name)}（${escapeHtml(c.branch || "feature")}）正在同步修改 <code>${escapeHtml(c.files.join(", "))}</code>`).join("；");
+  } else {
+    banner.classList.add("hidden");
   }
+
+  $("profOwnerName").value = prof.owner_name || "";
+  $("profPeerSlug").value = prof.peer_slug || "";
+  $("profAutoFetch").checked = prof.auto_fetch_on_session_start !== false;
+  const dSel = $("profDirectorRole");
+  dSel.innerHTML = "";
+  (state.bundle.roles || []).forEach((r) => {
+    const opt = document.createElement("option");
+    opt.value = r.role_id;
+    opt.textContent = `${r.display_name} (${r.role_id})`;
+    dSel.appendChild(opt);
+  });
+  if (prof.director_role_id) dSel.value = prof.director_role_id;
 
   const peers = ss.peers || [];
   const pl = $("peersList");
@@ -444,13 +502,13 @@ function renderSyncPanel() {
               </div>
               <div class="list-item-meta">${escapeHtml([dirTxt, brTxt, filesCnt ? `在改已跟踪文件 ${filesCnt} 个` : ""].filter(Boolean).join(" · "))}</div>
               ${noteTxt ? `<div class="list-item-meta">${escapeHtml(noteTxt)}</div>` : ""}
-              <div class="list-item-meta">同步时间：${escapeHtml(p.updated_at || "")}</div>
+              <div class="list-item-meta mono">更新：${escapeHtml(p.updated_at || "-")}</div>
             </div>
             ${
               !isMe
-                ? `<div style="display:flex;gap:6px;flex-wrap:wrap">
-                    <button class="btn btn-ghost btn-xs" data-pdiff="${escapeHtml(pslug)}">查相对上次变化</button>
-                    <button class="btn btn-secondary btn-xs" data-pask="${escapeHtml(pslug)}" data-pname="${escapeHtml(p.owner_name || pslug)}">问对方总监</button>
+                ? `<div style="display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0">
+                    <button class="btn btn-ghost btn-xs" data-pdiff="${escapeHtml(pslug)}">相对上次变化</button>
+                    <button class="btn btn-secondary btn-xs" data-pask="${escapeHtml(pslug)}" data-pname="${escapeHtml(p.owner_name || pslug)}">向总监提问</button>
                   </div>`
                 : ""
             }
@@ -462,40 +520,37 @@ function renderSyncPanel() {
 
   const tks = state.bundle.sync_tickets || [];
   const tl = $("peerTicketsList");
-  if (tl) {
-    if (!tks.length) {
-      tl.innerHTML = `<div class="empty-sm">暂无跨同事问答工单。点击上方同事卡片的「问对方总监」即可发起。</div>`;
-    } else {
-      tl.innerHTML = tks
-        .map((q) => {
-          const latest = (q.messages || [])[q.messages.length - 1] || {};
-          const stClass = q.status === "escalated_to_humans" ? "wt-dirty" : q.status === "answered" ? "wt-clean" : "wt-behind";
-          return `
-            <div class="list-item">
-              <div>
-                <div class="list-item-title">
-                  <span class="mono">${escapeHtml(q.id)}</span>
-                  <span class="wt-badge ${stClass}">${escapeHtml(q.status)} · ${q.round_count}/${q.max_rounds}轮</span>
-                  ${escapeHtml(q.subject)}
-                </div>
-                <div class="list-item-meta">${escapeHtml(q.from_owner || q.from_peer)} → ${escapeHtml(q.to_owner || q.to_peer)}</div>
-                <div class="list-item-meta">最新：${escapeHtml(latest.body || "")}</div>
+  if (!tks.length) {
+    tl.innerHTML = `<div class="empty-sm">暂无跨同事问答工单。点击右上角「+ 向同事总监提问」即可发起。</div>`;
+  } else {
+    tl.innerHTML = tks
+      .map((q) => {
+        const latest = (q.messages || [])[q.messages.length - 1] || {};
+        const stClass = q.status === "escalated_to_humans" ? "wt-behind" : q.status === "answered" ? "wt-clean" : "wt-dirty";
+        return `
+          <div class="list-item">
+            <div>
+              <div class="list-item-title">
+                <span class="mono">${escapeHtml(q.id)}</span>
+                <span class="wt-badge ${stClass}">${escapeHtml(q.status)} · ${q.round_count}/${q.max_rounds}轮</span>
+                ${escapeHtml(q.subject)}
               </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap">
-                ${q.status !== "closed" && q.status !== "escalated_to_humans" ? `<button class="btn btn-secondary btn-xs" data-qreply="${escapeHtml(q.id)}">回复</button>` : ""}
-                ${q.status !== "closed" ? `<button class="btn btn-ghost btn-xs" data-qclose="${escapeHtml(q.id)}">结案</button>` : ""}
-              </div>
+              <div class="list-item-meta">${escapeHtml(q.from_owner || q.from_peer)} → ${escapeHtml(q.to_owner || q.to_peer)}</div>
+              <div class="list-item-meta">最新：${escapeHtml(latest.body || "")}</div>
             </div>
-          `;
-        })
-        .join("");
-    }
+            <div style="display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0">
+              ${q.status !== "closed" && q.status !== "escalated_to_humans" ? `<button class="btn btn-secondary btn-xs" data-qreply="${escapeHtml(q.id)}" data-qsubj="${escapeHtml(q.subject)}">回复</button>` : ""}
+              ${q.status !== "closed" ? `<button class="btn btn-ghost btn-xs" data-qclose="${escapeHtml(q.id)}">结案</button>` : ""}
+            </div>
+          </div>
+        `;
+      })
+      .join("");
   }
 }
 
 function renderDigestDiffBox(data) {
   const box = $("digestDiffBox");
-  if (!box) return;
   box.classList.remove("hidden");
   if (!data.ok) {
     box.innerHTML = `<div><strong>查询提示：</strong>${escapeHtml(data.error || "未知错误")}</div>`;
@@ -509,15 +564,15 @@ function renderDigestDiffBox(data) {
   box.innerHTML = peers
     .map((p) => {
       const colHtml = (p.file_collisions || []).length
-        ? `<div style="color:var(--amber);margin-top:4px"><strong>⚠ 文件修改撞车预警：</strong>${escapeHtml(p.file_collisions.join(", "))}</div>`
+        ? `<div style="color:var(--amber);margin-top:4px"><strong>⚠ 文件修改撞车：</strong><code>${escapeHtml(p.file_collisions.join(", "))}</code></div>`
         : "";
       const commits = (p.new_commits || []).map((c) => `${c.sha} ${c.subject}`).slice(0, 4).join("；");
       const done = (p.newly_completed_tasks || []).map((t) => `${t.id} ${t.title}`).join("；");
       const prog = (p.in_progress_tasks || []).map((t) => `${t.id} ${t.title}`).join("；");
       const cts = (p.changed_contracts || []).map((c) => `${c.name} ${c.version}(${c.change})`).join("；");
       return `
-        <div style="padding:6px 0;border-bottom:1px solid var(--border)">
-          <div><strong>${escapeHtml(p.owner_name)} (@${escapeHtml(p.peer_slug)})</strong> · 对外总监：${escapeHtml(p.director_display_name || "未设置")} · 对比基线：<code>${escapeHtml(p.since)}</code></div>
+        <div style="padding:6px 0;border-bottom:1px solid var(--border-subtle)">
+          <div><strong>${escapeHtml(p.owner_name)}</strong> <span class="mono muted">@${escapeHtml(p.peer_slug)}</span> · 对外总监：${escapeHtml(p.director_display_name || "未设置")} · 对比基线：<code class="mono">${escapeHtml(p.since)}</code></div>
           ${p.ai_note ? `<div class="mt-sm">总监备注：${escapeHtml(p.ai_note)}</div>` : ""}
           <div class="muted mt-sm">新增提交：${escapeHtml(commits || "无")} | 新完工任务：${escapeHtml(done || "无")} | 进行中：${escapeHtml(prog || "无")} | 契约变化：${escapeHtml(cts || "无")}</div>
           ${colHtml}
@@ -564,7 +619,7 @@ function renderActivityPanel() {
   const open = pending.filter((a) => a.status === "pending");
   const pl = $("pendingList");
   if (!open.length) {
-    pl.innerHTML = `<div class="empty">当前无待同步线程动作。所有配置均已就绪。</div>`;
+    pl.innerHTML = `<div class="empty-sm">当前无待同步线程动作。所有配置均已就绪。</div>`;
   } else {
     pl.innerHTML = open
       .map(
@@ -572,10 +627,10 @@ function renderActivityPanel() {
       <div class="list-item">
         <div>
           <div class="list-item-title">${escapeHtml(a.type)} · <span class="mono">${escapeHtml(a.role_id)}</span></div>
-          <div class="list-item-meta">${escapeHtml(a.note || "")} · ${escapeHtml(a.created_at)}</div>
+          <div class="list-item-meta">${escapeHtml(a.note || "")} · <span class="mono">${escapeHtml(a.created_at)}</span></div>
         </div>
-        <div style="display:flex;gap:6px">
-          <button class="btn btn-ghost btn-xs" data-pa="done" data-aid="${escapeHtml(a.id)}">标已完成</button>
+        <div style="display:flex;gap:6px;flex-shrink:0">
+          <button class="btn btn-ghost btn-xs" data-pa="done" data-aid="${escapeHtml(a.id)}">已完成</button>
           <button class="btn btn-ghost btn-xs" data-pa="cancelled" data-aid="${escapeHtml(a.id)}">取消</button>
         </div>
       </div>
@@ -587,7 +642,7 @@ function renderActivityPanel() {
   const msgs = state.bundle.inboxes || [];
   const il = $("inboxList");
   if (!msgs.length) {
-    il.innerHTML = `<div class="empty">暂无跨岗位信箱消息。上游任务完工或 CLI 协查会自动投递到这里。</div>`;
+    il.innerHTML = `<div class="empty-sm">暂无跨岗位信箱消息。上游任务完工、CLI 协查或跨同事工单会自动投递到这里。</div>`;
   } else {
     il.innerHTML = msgs
       .map(
@@ -596,14 +651,14 @@ function renderActivityPanel() {
         <div>
           <div class="list-item-title">
             ${m.acked ? "[已读]" : "<span class='dot dot-yellow'></span>"} ${escapeHtml(m.subject || m.kind)}
-            <span class="mono">(${escapeHtml(m.from_role)} → ${escapeHtml(m.to_role)})</span>
+            <span class="mono muted">(${escapeHtml(m.from_role)} → ${escapeHtml(m.to_role)})</span>
           </div>
           <div class="list-item-meta">${escapeHtml(m.body)}</div>
           <div class="list-item-meta mono">${escapeHtml(m.id)} · ${escapeHtml(m.at)}${m.evidence ? ` · 证据: ${escapeHtml(m.evidence)}` : ""}</div>
         </div>
         ${
           !m.acked
-            ? `<button class="btn btn-ghost btn-xs" data-ack-role="${escapeHtml(m.to_role)}" data-ack-id="${escapeHtml(m.id)}">标已读</button>`
+            ? `<button class="btn btn-ghost btn-xs" style="flex-shrink:0" data-ack-role="${escapeHtml(m.to_role)}" data-ack-id="${escapeHtml(m.id)}">标已读</button>`
             : ""
         }
       </div>
@@ -615,15 +670,15 @@ function renderActivityPanel() {
   const evs = state.bundle.events || [];
   const el = $("eventsList");
   if (!evs.length) {
-    el.innerHTML = `<div class="empty">暂无协作事件记录。</div>`;
+    el.innerHTML = `<div class="empty-sm">暂无协作事件记录。</div>`;
   } else {
     el.innerHTML = evs
       .map(
         (e) => `
       <div class="list-item">
         <div>
-          <div class="list-item-title">[${escapeHtml(e.kind)}] ${escapeHtml(e.summary)}</div>
-          <div class="list-item-meta">${escapeHtml(e.source)} → ${escapeHtml(e.target)} · ${escapeHtml(e.at)}</div>
+          <div class="list-item-title"><span class="mono muted">[${escapeHtml(e.kind)}]</span> ${escapeHtml(e.summary)}</div>
+          <div class="list-item-meta mono">${escapeHtml(e.source)} → ${escapeHtml(e.target)} · ${escapeHtml(e.at)}</div>
         </div>
       </div>
     `
@@ -766,24 +821,48 @@ async function openDocModal(roleId) {
   $("docModal").classList.remove("hidden");
 }
 
+function openPeerAskModal(defaultPeer = "") {
+  $("paToPeer").value = defaultPeer;
+  $("paSubject").value = "";
+  $("paBody").value = "";
+  $("paEvidence").value = "";
+  $("peerAskModal").classList.remove("hidden");
+}
+
+function openTicketReplyModal(ticketId, subject = "") {
+  state.replyingTicketId = ticketId;
+  $("ticketReplyTitle").textContent = `回复工单 ${ticketId}${subject ? ` · ${subject}` : ""}`;
+  $("trBody").value = "";
+  $("trEvidence").value = "";
+  $("ticketReplyModal").classList.remove("hidden");
+}
+
+function openTaskCompleteModal(taskId) {
+  state.completingTaskId = taskId;
+  $("taskCompleteTitle").textContent = `标记任务 ${taskId} 完工`;
+  $("tcEvidence").value = "";
+  $("taskCompleteModal").classList.remove("hidden");
+}
+
 async function copyText(txt, toastMsg) {
   try {
     await navigator.clipboard.writeText(txt);
     showToast(toastMsg);
   } catch {
-    prompt("复制以下内容：", txt);
+    showToast("浏览器禁止剪贴板写入，请手动选中复制");
   }
 }
 
 function bindEvents() {
-  document.querySelectorAll(".tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      $(`panel-${btn.dataset.tab}`).classList.add("active");
-    });
+  document.querySelectorAll(".nav-item[data-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
   });
+
+  $("btnMobileMenu").addEventListener("click", () => {
+    $("sidebar").classList.toggle("open");
+    $("sidebarScrim").classList.toggle("open");
+  });
+  $("sidebarScrim").addEventListener("click", closeMobileSidebar);
 
   $("projectSelect").addEventListener("change", (e) => {
     if (e.target.value) loadProject(e.target.value);
@@ -798,7 +877,9 @@ function bindEvents() {
 
   $("btnTheme").addEventListener("click", () => {
     const html = document.documentElement;
-    html.dataset.theme = html.dataset.theme === "dark" ? "light" : "dark";
+    const next = html.dataset.theme === "dark" ? "light" : "dark";
+    html.dataset.theme = next;
+    localStorage.setItem("ath_theme", next);
   });
 
   $("btnAddPermanent").addEventListener("click", () => openRoleModal(null, "permanent"));
@@ -858,6 +939,70 @@ function bindEvents() {
     }
   });
 
+  $("taskCompleteForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const tid = state.completingTaskId;
+    if (!tid) return;
+    try {
+      const res = await api(
+        `/api/projects/${encodeURIComponent(state.currentKey)}/tasks/${encodeURIComponent(tid)}/transition`,
+        { method: "POST", body: JSON.stringify({ action: "complete", evidence: $("tcEvidence").value.trim() }) }
+      );
+      $("taskCompleteModal").classList.add("hidden");
+      const unlocked = res.newly_unblocked || [];
+      showToast(
+        unlocked.length
+          ? `已完工！自动解锁下游任务：${unlocked.map((u) => u.id).join(", ")}`
+          : `任务 ${tid} 已标记完工`
+      );
+      await loadProject(state.currentKey);
+    } catch (err) {
+      showToast(`操作失败：${err.message}`);
+    }
+  });
+
+  $("btnOpenPeerAsk").addEventListener("click", () => openPeerAskModal(""));
+
+  $("peerAskForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api(`/api/projects/${encodeURIComponent(state.currentKey)}/sync/tickets`, {
+        method: "POST",
+        body: JSON.stringify({
+          to_peer: $("paToPeer").value.trim(),
+          subject: $("paSubject").value.trim(),
+          body: $("paBody").value.trim(),
+          evidence: $("paEvidence").value.trim(),
+        }),
+      });
+      $("peerAskModal").classList.add("hidden");
+      showToast("已创建跨同事工单（点击「推送我的通道」同步至远端）");
+      await loadProject(state.currentKey);
+    } catch (err) {
+      showToast(`发起工单失败：${err.message}`);
+    }
+  });
+
+  $("ticketReplyForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const qid = state.replyingTicketId;
+    if (!qid) return;
+    try {
+      const res = await api(
+        `/api/projects/${encodeURIComponent(state.currentKey)}/sync/tickets/${encodeURIComponent(qid)}/reply`,
+        {
+          method: "POST",
+          body: JSON.stringify({ body: $("trBody").value.trim(), evidence: $("trEvidence").value.trim() }),
+        }
+      );
+      $("ticketReplyModal").classList.add("hidden");
+      showToast(res.fused ? `已达 L2 轮数上限，工单 ${qid} 已升级由双方本人拍板` : `工单 ${qid} 已提交回复`);
+      await loadProject(state.currentKey);
+    } catch (err) {
+      showToast(`回复失败：${err.message}`);
+    }
+  });
+
   $("btnSendInbox").addEventListener("click", () => {
     populateRoleSelect("inToRole");
     $("inSubject").value = "";
@@ -913,14 +1058,14 @@ function bindEvents() {
         }),
       });
       $("contractModal").classList.add("hidden");
-      showToast("接口契约已发布，可随团队同步共享给同事");
+      showToast("接口契约已发布，可随团队同步共享");
       await loadProject(state.currentKey);
     } catch (err) {
       showToast(`保存失败：${err.message}`);
     }
   });
 
-  $("btnSavePeerProfile")?.addEventListener("click", async () => {
+  $("btnSavePeerProfile").addEventListener("click", async () => {
     try {
       const res = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/sync/profile`, {
         method: "PUT",
@@ -931,44 +1076,44 @@ function bindEvents() {
           auto_fetch_on_session_start: $("profAutoFetch").checked,
         }),
       });
-      showToast(`对外身份已保存：${res.profile.owner_name} (@${res.profile.peer_slug}) · 代理总监 ${res.profile.director_display_name}`);
+      showToast(`对外名片已保存：${res.profile.owner_name} (@${res.profile.peer_slug})`);
       await loadProject(state.currentKey);
     } catch (err) {
       showToast(`保存失败：${err.message}`);
     }
   });
 
-  $("btnGitPull")?.addEventListener("click", async () => {
+  $("btnGitPull").addEventListener("click", async () => {
     try {
       const res = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/sync/pull`, {
         method: "POST",
         body: "{}",
       });
-      showToast(`已拉取 ${(res.fetched_peers || []).length} 位队友通道（新增任务 ${res.merge?.tasks_added || 0}、工单 ${res.merge?.tickets_added || 0}）`);
+      showToast(`已拉取 ${(res.fetched_peers || []).length} 位队友通道（任务 +${res.merge?.tasks_added || 0}、工单 +${res.merge?.tickets_added || 0}）`);
       await loadProject(state.currentKey);
     } catch (err) {
       showToast(`拉取失败：${err.message}`);
     }
   });
 
-  $("btnGitPush")?.addEventListener("click", async () => {
+  $("btnGitPush").addEventListener("click", async () => {
     try {
       const res = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/sync/push`, {
         method: "POST",
         body: "{}",
       });
-      showToast(`已推送我的独占通道 ${res.ref}（零冲突、不碰 main）`);
+      showToast(`已推送独占通道 ${res.ref}（零冲突、不碰 main）`);
       await loadProject(state.currentKey);
     } catch (err) {
       showToast(`推送失败：${err.message}`);
     }
   });
 
-  $("btnCheckDigest")?.addEventListener("click", async () => {
+  $("btnCheckDigest").addEventListener("click", async () => {
     try {
       const res = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/sync/digest?fetch=1&mark_seen=1`);
       renderDigestDiffBox(res);
-      showToast("已刷新同事相对上次增量简报");
+      showToast("已对比全部同事相对上次的增量进展");
       await loadProject(state.currentKey);
     } catch (err) {
       showToast(`查询失败：${err.message}`);
@@ -981,7 +1126,7 @@ function bindEvents() {
         method: "POST",
         body: "{}",
       });
-      showToast(`已写入专属通道 ${res.ref} (${res.commit.slice(0, 8)})，main 零污染`);
+      showToast(`已写入专属通道 ${res.ref} (${res.commit.slice(0, 8)})`);
       await loadProject(state.currentKey);
     } catch (err) {
       showToast(`快照失败：${err.message}`);
@@ -1063,6 +1208,13 @@ function bindEvents() {
     btn.addEventListener("click", () => $(btn.dataset.close).classList.add("hidden"));
   });
 
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      document.querySelectorAll(".modal-backdrop:not(.hidden)").forEach((m) => m.classList.add("hidden"));
+      closeMobileSidebar();
+    }
+  });
+
   document.addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-act]");
     if (btn) {
@@ -1095,23 +1247,17 @@ function bindEvents() {
           if (!confirm(`确定删除任务 ${tid}？`)) return;
           await api(`/api/projects/${encodeURIComponent(state.currentKey)}/tasks/${encodeURIComponent(tid)}`, { method: "DELETE" });
           showToast(`已删除任务 ${tid}`);
+          await loadProject(state.currentKey);
+        } else if (tact === "complete") {
+          openTaskCompleteModal(tid);
         } else {
-          let evidence = "";
-          if (tact === "complete") {
-            evidence = prompt(`标记 ${tid} 完工（可选填写 commit SHA 或验收证据）：`, "") ?? "";
-          }
-          const res = await api(
+          await api(
             `/api/projects/${encodeURIComponent(state.currentKey)}/tasks/${encodeURIComponent(tid)}/transition`,
-            { method: "POST", body: JSON.stringify({ action: tact, evidence }) }
+            { method: "POST", body: JSON.stringify({ action: tact }) }
           );
-          const unlocked = res.newly_unblocked || [];
-          if (unlocked.length) {
-            showToast(`已完工！自动解锁下游任务：${unlocked.map((u) => u.id).join(", ")} 并投递信箱通知`);
-          } else {
-            showToast(`任务 ${tid} 状态已更新 (${tact})`);
-          }
+          showToast(`任务 ${tid} 状态已更新 (${tact})`);
+          await loadProject(state.currentKey);
         }
-        await loadProject(state.currentKey);
       } catch (err) {
         showToast(`操作失败：${err.message}`);
       }
@@ -1163,39 +1309,12 @@ function bindEvents() {
 
     const paskBtn = e.target.closest("[data-pask]");
     if (paskBtn) {
-      const toPeer = paskBtn.dataset.pask;
-      const toName = paskBtn.dataset.pname || toPeer;
-      const subj = prompt(`向 ${toName} 的对外 AI 总监提问（标题）：`, "");
-      if (!subj) return;
-      const body = prompt(`具体问题内容（将自动投递到对方对外总监代理，最多 2 轮熔断）：`, subj);
-      if (!body) return;
-      try {
-        await api(`/api/projects/${encodeURIComponent(state.currentKey)}/sync/tickets`, {
-          method: "POST",
-          body: JSON.stringify({ to_peer: toPeer, subject: subj, body }),
-        });
-        showToast(`已创建跨同事工单给 ${toName}（点「推送我的状态」同步到远端）`);
-        await loadProject(state.currentKey);
-      } catch (err) {
-        showToast(`发起工单失败：${err.message}`);
-      }
+      openPeerAskModal(paskBtn.dataset.pask || "");
     }
 
     const qrepBtn = e.target.closest("[data-qreply]");
     if (qrepBtn) {
-      const qid = qrepBtn.dataset.qreply;
-      const body = prompt(`回复工单 ${qid}（请确认内容准确后再发送）：`, "");
-      if (!body) return;
-      try {
-        const res = await api(
-          `/api/projects/${encodeURIComponent(state.currentKey)}/sync/tickets/${encodeURIComponent(qid)}/reply`,
-          { method: "POST", body: JSON.stringify({ body }) }
-        );
-        showToast(res.fused ? `已触达 L2 轮数上限，工单 ${qid} 已升级由双方本人拍板` : `工单 ${qid} 已回复`);
-        await loadProject(state.currentKey);
-      } catch (err) {
-        showToast(`回复失败：${err.message}`);
-      }
+      openTicketReplyModal(qrepBtn.dataset.qreply, qrepBtn.dataset.qsubj || "");
     }
 
     const qclsBtn = e.target.closest("[data-qclose]");
@@ -1385,5 +1504,7 @@ function bindEvents() {
   });
 }
 
+initTheme();
 bindEvents();
+setActiveTab(state.activeTab);
 loadHub().catch((err) => showToast(`加载失败：${err.message}`));

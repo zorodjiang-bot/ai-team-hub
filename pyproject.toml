@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ai-team-hub"
-version = "2.2.2"
+version = "2.3.0"
 description = "Cross-project, cross-Coding-Agent persistent multi-role AI team OS with MCP server, DAG task engine, compaction hooks, Git Worktree radar, and zero-dependency Web Cockpit."
 readme = "README.md"
 license = { text = "MIT" }
