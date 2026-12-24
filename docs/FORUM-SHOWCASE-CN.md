@@ -1,236 +1,276 @@
-# 我给 Claude Code / Codex / OpenCode / T3 Code 写了一套零依赖的“多角色 AI 团队操作系统”：个人单兵与多人协作都能用
+# AI Team Hub（Team OS）架构设计：面向多 Coding Agent 与多人协作的零依赖状态控制面
 
-> 仓库地址：[github.com/zorodjiang-bot/ai-team-hub](https://github.com/zorodjiang-bot/ai-team-hub)（MIT 开源，纯 Python 3.10+ 标准库零第三方依赖，附 Windows / macOS / Linux 免 Python 独立二进制）
+> 项目仓库：[github.com/zorodjiang-bot/ai-team-hub](https://github.com/zorodjiang-bot/ai-team-hub) ｜ 协议：MIT ｜ 运行时：Python 3.10+ 标准库（零第三方依赖，提供 Windows / macOS / Linux 免 Python 独立二进制）
 
-如果你平时只用一个对话窗口让 AI 写个小脚本，这篇文章大概率用不上。
+随着 Claude Code、OpenAI Codex、OpenCode、Cursor 与 T3 Code 进入日常工程交付，单仓库同时运行多个 Coding Agent 已成为常态。当并发会话数超过 3 个、开发周期跨越多天、或团队多名工程师混用不同 Agent 客户端并行开发时，瓶颈往往不再是单次代码生成质量，而是**状态管理、上下文衰减与跨节点同步**。
 
-但只要你开始用 Claude Code、Codex、OpenCode、Cursor 或 T3 Code 维护一个稍微复杂点的真实仓库，并且同时开了三四个窗口分工干活，下面这四件事几乎躲不掉：
-
-1. **长对话默默“失忆”**：聊到第 40 轮，客户端自动做了上下文压缩（Compaction），AI 把你一小时前拍板的接口约定和废弃方案全忘了，转头又把你刚否掉的写法重新写了一遍。
-2. **多 Worktree 互相盲人摸象**：你在 3 个 `git worktree` 里分别跑后端、前端、测试，过半天自己都记不清哪个工作树留了未提交改动、哪个分支已经落后 `main` 十几个提交。
-3. **人肉当路由器**：后端 AI 刚改完接口，你得手动复制 commit 摘要粘给前端 AI，再去催测试 AI 跑回归；每天顺手新开一个空白对话提需求，又把上下文越拆越碎，甚至定时任务也时不时弹出孤儿对话。
-4. **多人用 AI 协作的“同步悖论”**：团队里有人用 Claude Code、有人用 Codex、有人用 OpenCode。想让彼此的 AI 知道对方在干嘛，把状态文件直接提交到 `main`？马上满屏无意义 commit 外加合并冲突；上重型云端平台？配置繁琐，代码和上下文还得过第三方服务器。
-
-为了解决这四个具体问题，我写了 **AI Team Hub（Team OS）**。下面以一个标准的**全栈 SaaS 订阅计费升级项目（ACME SaaS · Billing v2）**为例，把它的设计思路、个人单兵用法和多人协作机制摊开讲清楚。
+本文围绕开源项目 **AI Team Hub（Team OS）**，以一个标准的跨端全栈项目（**ACME SaaS · Billing v2 订阅计费升级**，含架构总控、后端、前端、测试四类职责及多开发者并行分支）为例，系统拆解其三层状态隔离、四维上下文换代、任务 DAG、确定性路由，以及基于 Git 隐藏孤儿引用的多人无锁协作协议。
 
 ---
 
-## 一、整体架构：为什么分成“三层存储”？
+## 1. 问题定义：多 Agent 工程协作的四个系统性失效模式
 
-很多多 Agent 方案难维护，根源在于把**岗位配置、本机运行态、跨人同步数据**全揉进同一个地方。AI Team Hub 把数据硬拆成三层：
+在实际多窗口、多 Worktree 研发中，缺乏独立控制面通常会暴露出四类确定性缺陷：
+
+1. **有损压缩导致的不变量遗忘（Compaction Amnesia）**
+   长会话触发客户端自动上下文压缩时，摘要模型倾向于保留近期对话细节而静默丢弃早期确立的架构红线、否定约束与已证伪方案，导致 Agent 在后续轮次重复引入已被否决的实现。
+2. **多 Git Worktree 控制面盲区**
+   多个 Agent 分别在独立 `git worktree` 中修改代码时，缺乏统一视图追踪各工作树的脏文件数、分支与 `main` 的超前/落后偏移，以及定时自动作业的执行状态。
+3. **跨角色同步成本与入口熵增**
+   上游接口变更后依赖人工跨窗口搬运结论；临时开启的新对话缺乏统一路由约束，容易绕过专责上下文直接修改代码，或与无人值守的定时任务相互干扰。
+4. **多人并发协作的 Git 耦合悖论**
+   若将多 Agent 协作状态直接提交到业务分支，会产生大量元数据噪声与合并冲突；若引入集中式 SaaS 服务，则破坏本地优先（Local-First）与数据边界，且难以兼容混用不同 Coding Agent 客户端的团队成员。
+
+---
+
+## 2. 系统架构：三层存储隔离与瘦 MCP 控制面
+
+AI Team Hub 将“静态组织拓扑”“本机动态运行态”与“跨节点同步数据”严格解耦为三层，避免控制面状态污染业务代码仓库：
 
 ```mermaid
 flowchart LR
-    subgraph Clients["多引擎 Coding Agent（同一套协议）"]
-        A1["Claude Code / Codex"]
-        A2["OpenCode / Cursor"]
-        A3["Antigravity / T3 Code"]
+    subgraph Agents["异构 Coding Agent 客户端"]
+        C1["Claude Code / Codex"]
+        C2["OpenCode / Cursor"]
+        C3["Antigravity / T3 Code"]
     end
 
-    Clients <-->|"MCP stdio（7 个精简低 Token 工具）"| MCP["mcp_server.py"]
-    Clients -->|"PreCompact / SessionStart 钩子"| HK["hooks.py"]
-    Human["研发负责人 / 开发者"] --> UI["本地 Web 驾驶舱 :8765"]
+    Agents <-->|"MCP stdio（7 工具 + Resources）"| MCP["mcp_server.py"]
+    Agents -->|"PreCompact / SessionStart 钩子"| Hooks["hooks.py"]
+    Dev["开发者 / 研发负责人"] --> Cockpit["本地 Web 驾驶舱 (:8765)"]
 
-    subgraph LocalState["本机共享运行态 ~/.ai-team-hub/runtime/"]
-        RT["state.json（四维健康度与代次）\ntasks.json（DAG 依赖图）\ncontracts.json（接口契约）\ninbox/（跨岗信箱）\ncheckpoints/（防失忆快照）"]
+    subgraph Repo[".ai-team/（Git 跟踪，零本机路径）"]
+        StaticCfg["team.json（编制 / 路由词 / 护栏）"]
+        StaticDoc["roles/*.md（≤200 行交接档案）"]
     end
 
-    subgraph Repo["项目仓库 .ai-team/（随 Git 跟踪）"]
-        CFG["team.json（纯静态编制，零本机路径）\nroles/*.md（≤200 行精炼交接记忆）"]
+    subgraph Runtime["~/.ai-team-hub/runtime/project_key/（跨 Worktree 共享）"]
+        RtState["state.json（四维健康度 / 代次）"]
+        RtDag["tasks.json & contracts.json（DAG / 契约）"]
+        RtMail["inbox/ & checkpoints/（信箱 / 快照）"]
     end
 
-    MCP & HK & UI --> LocalState
-    MCP & UI --> Repo
-    LocalState <-->|"每人独占隐藏 Ref: refs/ai-team/peers/{slug}\n零污染 main / feature 分支"| GitRemote[("Git 远端仓库")]
-    LocalState <-->|"无远端时：局域网 HTTP CRDT"| PeerUI["同事本地驾驶舱"]
+    MCP --> Runtime
+    Hooks --> Runtime
+    Cockpit --> Runtime
+    MCP --> Repo
+    Cockpit --> Repo
+    Runtime <-->|"Per-Peer Git Orphan Refs"| Remote[("Git 远端 refs/ai-team/peers/*")]
+    Runtime <-->|"局域网 HTTP CRDT 回退"| Peer["同事本地驾驶舱"]
 ```
 
-这样拆分带来三个直接收益：
-- **零脏文件**：所有动态状态（运行轮数、任务进度、压缩快照、信箱）统一放在 `~/.ai-team-hub/runtime/<project_key>/`，同一仓库下的所有 `git worktree` 共享同一份运行态，绝不污染 `git status`。
-- **可移植的团队蓝图**：进 Git 的 `.ai-team/team.json` 和 `roles/*.md` 不包含任何本机绝对路径或临时线程 ID，克隆仓库或导出 JSON 模板，同事 10 秒就能拉起同款编制。
-- **跨引擎中立**：底层是标准 `stdio` MCP Server，只暴露 **7 个精简工具**（`team_status`、`team_route`、`team_heartbeat`、`team_tasks`、`team_inbox`、`team_handoff`、`team_sync`），避免几十个冗余 tool schema 白白吃掉模型上下文窗口。
+### 关键架构决策
+
+- **三层路径边界**：
+  - `.ai-team/` 入仓跟踪，仅存放跨机器可移植的静态编制与精炼交接文档，严禁写入本机绝对路径或临时会话 ID；
+  - `~/.ai-team-hub/runtime/<project_key>/` 按主仓库规范路径哈希隔离，同一仓库下的全部 `git worktree` 共享一份控制面数据，始终保持业务工作区 `git status` 干净；
+  - 跨开发者同步层完全独立于业务分支，通过 Git 底层对象命令写入隐藏引用空间。
+- **瘦 MCP 工具面（7 Tools）**：
+  MCP Server 仅暴露 `team_status`、`team_route`、`team_heartbeat`、`team_tasks`、`team_inbox`、`team_handoff`、`team_sync` 七个聚合工具。将工具数量收敛在个位数，可将每次请求的 Tool Schema 上下文占用控制在极低水平，避免控制面工具自身挤占代码推理窗口。
 
 ---
 
-## 二、个人单兵怎么用：一个人稳带 4 个常驻 AI 岗位
+## 3. 单人多角色研发：把离散对话收敛为确定性工作流
 
-假设你独自推进 **ACME SaaS 的 Billing v2（幂等扣款 + 结账页改版）**，你可以把项目拆成 4 个固定岗位：
+在 **ACME SaaS · Billing v2** 示例项目中，单名开发者可将研发拆分为 4 个固定岗位（`tech-director` 全局总控、`backend-dev` 服务端与存储、`frontend-dev` 界面与交互、`qa-verifier` 质量与回归），遇到一次性专题（如临时数据迁移）则拉起流动岗位（`ephemeral`），交付后归档退场；后台周期任务则纳管为自动化值班类（`automation`）。
 
-- **`[总监] 技术总监`**：只读常驻主仓，负责架构把关、接口契约和合入顺序；
-- **`[后端] 服务与存储`**：绑定独立 worktree（`feat/billing-v2`），写扣款 API 和数据库迁移；
-- **`[前端] 界面与交互`**：绑定独立 worktree，等后端契约敲定后改收银台 UI；
-- **`[测试] 质量与回归`**：负责端到端并发压测与合入前验收。
+![ACME SaaS 演示项目总览、四维健康度与 Worktree 状态](assets/cockpit-overview-dark.png)
 
-平时如果临时冒出个一次性专题（比如“写个临时数据迁移脚本”），再按需拉一个**流动岗位（Ephemeral）**，干完一键归档退场，不长期占编制。
+### 3.1 四维上下文健康度状态机与生命周期钩子
 
-![AI Team Hub 总览与四维健康度驾驶舱](assets/cockpit-overview-dark.png)
+相比仅凭对话轮数或主观体感判断何时重开会话，AI Team Hub 采用按信号可靠性排序的四维状态机，并按模型上下文窗口（`200K 档` / `1M 档`）自动分档：
 
-### 1. 不靠肉眼猜换班：四维上下文健康度 + 防压缩失忆钩子
-
-在真实项目里，最危险的不是对话超长报错，而是客户端在后台悄悄触发了上下文压缩，AI 嘴上答应得好好的，其实已经把约束忘了。
-
-AI Team Hub 按优先级监控四个维度，并根据模型窗口（`200K 档` vs `1M 档`）自动分档阈值：
+| 优先级 | 监控维度 | 1M 档黄灯 / 红灯阈值 | 200K 档黄灯 / 红灯阈值 | 设计依据 |
+| :---: | :--- | :--- | :--- | :--- |
+| **1** | **自动压缩次数（`compactions`）** | `≥ 1` / `≥ 2` | `≥ 1` / `≥ 2` | 硬信号：发生即意味着原始约束已被有损摘要 |
+| **2** | **实测日志体积（`transcript_kb`）** | `800 KB` / `1200 KB` | `400 KB` / `650 KB` | 反映实际 Token 负载，不受单轮工具调用长短干扰 |
+| **3** | **交互密度（`itemCount`）** | `1500` / `2400` | `800` / `1400` | 覆盖工具调用密集型会话的注意力稀释 |
+| **4** | **里程碑边界与轮数兜底（`runs`）** | `35` / `50` | `20` / `30` | 阶段收尾时零损耗换代，轮数作最终兜底 |
 
 ```mermaid
 stateDiagram-v2
-    [*] --> 绿灯健康: 新一代上岗 G(n)
-    绿灯健康 --> 黄灯预警: 自动压缩 ≥ 1 次\n或日志 ≥ 800KB / 交互 ≥ 1500 条 (1M档)
-    黄灯预警 --> 红灯强制换班: 自动压缩 ≥ 2 次\n或日志 ≥ 1200KB / 交互 ≥ 2400 条 (1M档)
-    黄灯预警 --> 里程碑顺手换班: 当前阶段刚好收尾
-    红灯强制换班 --> 换班流水线
-    里程碑顺手换班 --> 换班流水线
+    [*] --> Green: 新代次上岗 Gn
+    Green --> Yellow: 触发任一黄灯阈值（压缩≥1 或日志/密度达预警线）
+    Yellow --> Red: 触发任一红灯阈值（压缩≥2 或达强制上限）
+    Yellow --> Handoff: 当前子任务到达里程碑边界
+    Red --> Handoff: 立即执行代际换班
 
-    state 换班流水线 {
-        [*] --> 压实记忆: 最新真相写入 roles/role.md（硬限 200 行）
-        压实记忆 --> 拉起新代: 启动 G(n+1)（仅喂编制 + 交接档案 + Ready 任务）
-        拉起新代 --> 归档旧代: team_heartbeat 更新并折叠归档 G(n)（绝不删除）
+    state Handoff {
+        [*] --> Distill: 压实最新事实至 roles/role_id.md（硬限 ≤200 行）
+        Distill --> Spawn: 拉起 Gn+1（仅注入静态编制 + 交接档案 + Ready 任务）
+        Spawn --> Archive: team_heartbeat 切主并归档折叠 Gn（保留审计底账）
     }
-    换班流水线 --> 绿灯健康: 零损耗无缝交接
+    Handoff --> Green: 恢复满血上下文
 ```
 
-如果你用的是 **Claude Code** 或 **Codex CLI**，执行 `ai-team-hub install --with-hooks` 还会无损挂载 `PreCompact` 和 `SessionStart` 钩子：
-- **压缩前（`PreCompact`）**：自动保存脱敏检查点并递增压缩计数；
-- **恢复后（`SessionStart`）**：自动注入一段 `≤25` 行的 `<team-os-recovery>` 紧凑恢复块（当前岗位、健康度、未读信箱、就绪任务），避免压缩完直接失忆；非 Team OS 仓库自动静默跳过，零打扰。
+针对 **Claude Code** 与 **Codex CLI**，内置安装器可无损挂载两类生命周期钩子（对非 Team OS 仓库静默空操作）：
+- **`PreCompact`**：在客户端压缩前落盘脱敏检查点至 `checkpoints/<role_id>.json` 并递增压缩计数；
+- **`SessionStart`**：在压缩恢复或会话重启时，以亚 50ms 延迟从本地状态合成一段 `≤25` 行的 `<team-os-recovery>` 紧凑恢复块（包含当前岗位、分支/HEAD、四维健康告警、未读信箱、就绪任务），避免失忆后偏航。
 
-### 2. 跨岗位任务 DAG + 接口契约：告别“人肉传话”
+### 3.2 跨岗位任务 DAG 与接口契约（Contracts）
 
-过去后端改完接口，你得手动去前端窗口说一声“接口好了你可以开工了”。在 AI Team Hub 里，跨岗位依赖直接建进内置的 **DAG 任务依赖图**（带抗冲突短哈希 ID 如 `T-5d7c` 和 DFS 环路检测）：
+跨岗位前置依赖通过有向无环图（DAG）维护，节点采用抗冲突短哈希 ID（如 `T-5d7c`），创建与更新时内置 DFS 环路检测：
 
-1. 后端认领 `T-5d7c`（实现 Billing v2 幂等扣款 API），并把接口约定发布为共享契约 `C-704c`（`POST /api/v2/checkout` 必带 `Idempotency-Key` 头）；
-2. 前端 `T-7747` 声明 `--blocked-by T-5d7c`，测试 `T-56b4` 声明 `--blocked-by T-7747`；
-3. 一旦后端执行 `team_tasks(action="complete", task_id="T-5d7c", evidence="commit a8c2f19")`，系统**自动把 `T-7747` 从阻塞态解锁为就绪态，并往前端岗位信箱投递一条带证据的解锁通知**。
+- `backend-dev` 执行 `T-5d7c`（Billing v2 幂等扣款 API）并登记状态为 `agreed` 的接口契约 `C-704c`（约定 `POST /api/v2/checkout` 请求头与返回结构）；
+- `frontend-dev` 的 `T-7747` 声明 `blocked_by: ["T-5d7c"]`，`qa-verifier` 的 `T-56b4` 声明 `blocked_by: ["T-7747"]`；
+- 当上游调用 `team_tasks(action="complete", evidence="<commit>")` 时，引擎自动将下游阻塞节点流转为 `ready`，并向对应岗位信箱写入带提交证据的解锁通知，消除人工跨窗口催办。
 
-![跨岗位 DAG 看板与接口契约](assets/cockpit-dag-dark.png)
+![跨岗位 DAG 任务依赖看板与共享接口契约](assets/cockpit-dag-dark.png)
 
-### 3. 前台自动分诊 + 自动定时作业双层豁免
+### 3.3 确定性前台分诊与自动定时作业豁免
 
-手机上或赶时间的时候，你不一定想先翻半天侧边栏去找 `[后端]` 对话再打字。开启 **A 模式自动前台分诊** 后，随手新开一个空白对话直接说话就行：
+当开发者在任意新建临时会话中输入诉求时，系统通过确定性路由引擎 `team_route` 收敛入口，同时对定时自动作业实施规则与代码双层豁免：
 
 ```mermaid
 flowchart TD
-    In(["收到首条消息"]) --> CheckSelf{"是已登记在岗本人\n或定时/Cron自动作业?"}
-    CheckSelf -->|"是（最高优先级豁免）"| RunLocal["直接原地执行\n严禁转派或归档"]
-    CheckSelf -->|"否（人类新开临时对话）"| CheckEsc{"包含逃生口令?\n如：别转 / 原地聊"}
-    CheckEsc -->|"是"| RunLocal
-    CheckEsc -->|"否"| Route["首轮强制调用 team_route\n（禁止模型脑补跳过）"]
-    Route --> HasDetail{"消息含具体任务\n还是仅开场白?"}
-    HasDetail -->|"已含具体诉求"| Forward["转派命中岗位 / 总监兜底\n贴直达链接并归档空壳临时对话"]
-    HasDetail -->|"仅开场白（如：有个前端需求）"| Guide["严禁临时对话抢活\n直接贴出负责人与总监直达链接\n（红灯满载顺带提醒换班）"]
+    Msg(["会话收到首条输入"]) --> RoleCheck{"已登记现役岗位 或 定时/Cron/Webhook 自动作业?"}
+    RoleCheck -->|"是（最高优先级豁免）"| ExecLocal["原地执行，严禁转派或归档"]
+    RoleCheck -->|"否（人类新建临时会话）"| EscCheck{"命中逃生口令（如：别转 / 原地聊）?"}
+    EscCheck -->|"是"| ExecLocal
+    EscCheck -->|"否"| RouteCall["首轮强制调用 team_route（禁止主观跳过）"]
+    RouteCall --> AutoGuard{"代码层正则检测到自动定时作业特征?"}
+    AutoGuard -->|"是（短路兜底）"| ExecLocal
+    AutoGuard -->|"否"| Intent{"输入是否包含具体可执行诉求?"}
+    Intent -->|"具体任务（单岗命中 / 跨岗归总监）"| Forward["转发目标会话（运行中 queue / 空闲 auto）并归档临时空壳"]
+    Intent -->|"仅简短开场白（尚无细节）"| Guide["禁止临时会话越权承接，返回目标岗位与总监直达链接"]
 ```
 
-这里有两个踩过真实坑后才打磨出来的细节：
-- **禁止“半截开场白”抢活**：以前发一句“我有个后端需求”，大模型常会觉得“需求太模糊先不转派”，转头在临时对话里说“你说清楚我直接帮你改”。v2.4 改成首轮强制走 `team_route`，开场白一律指路到专岗，彻底杜绝野生对话写歪代码。
-- **定时作业双层豁免 + 只读雷达**：如果你用 T3 的 `scheduled_task` 跑每日巡检/回归，这类自动触发会话既在规则层豁免，也在 `route_request()` 代码层短路放行，绝不会误转派给研发岗位；Web 驾驶舱里还自带只读「自动定时作业雷达」和「Git Worktree 实时雷达」，所有分支偏移、脏文件、定时成败一屏看清。
+在 Web 驾驶舱的总览页，只读 **Git Worktree 实时雷达** 与 **自动定时作业雷达（Scheduled Jobs）** 同屏呈现各工作树脏文件数、主线偏移及项目内定时作业的排程、固定线程复用模式（`freshSession`）、上次执行状态与归口负责岗位。
 
-![前台分诊规则与便携模板](assets/cockpit-triage-dark.png)
+![前台分诊配置、路由模拟器与便携团队蓝图](assets/cockpit-triage-dark.png)
 
 ---
 
-## 三、多人团队怎么用：零污染 `main` 的跨同事总监协作
+## 4. 多人多引擎团队协作：Per-Peer Git Orphan Refs 与无锁同步
 
-个人用顺手之后，团队里 3–5 个人同时开发 **ACME SaaS** 时，真正的硬骨头才出现：
-- **Alice**（Tech Lead，本地在用 Claude Code / T3 Code）正在统筹发版和前端联调；
-- **Bob**（后端工程师，本地在用 Codex / OpenCode）正在 `feat/billing-v2` 分支改数据库和扣款接口。
+当团队中多名工程师（例如 **Alice** 使用 Claude Code / T3 Code 统筹前端与契约，**Bob** 使用 Codex / OpenCode 在 `feat/billing-v2` 开发后端）并行开发同一仓库时，核心难题在于：**如何在不污染 `main` 分支、不产生合并冲突、且不依赖中心服务器的前提下，让彼此的 AI 具备全局态势感知？**
 
-传统团队协作要么靠飞书/Slack 互相打断问“你那个字段改完没”，要么把状态 JSON 塞进仓库导致天天冲突。AI Team Hub 的解法是：**用 Git 原生隐藏引用 `refs/ai-team/peers/<slug>` 建一条完全独立于代码分支的“元数据走廊”**。
+### 4.1 无工作区 Git Plumbing 与每节点独占引用
+
+早期方案常尝试将所有人的协作状态写入同一条分支或同一个共享引用（如单一 `refs/ai-team/sync`），但在并发推送时仍会触发 `non-fast-forward` 竞争。
+
+AI Team Hub 采用 **Per-Peer Orphan Refs** 模型：每名开发者拥有独立的隐藏引用命名空间 `refs/ai-team/peers/<peer_slug>`。写入过程完全绕过 Git 工作区与暂存区（Index），直接通过底层 Plumbing 命令构造孤儿提交：
+
+1. `git hash-object -w --stdin`：以原始 UTF-8 字节流写入 JSON 快照 Blob（避免 Windows LF/CRLF 转换破坏对象哈希）；
+2. `git mktree`：构造仅包含该快照的单层树对象；
+3. `git commit-tree`：生成无工作区副作用的提交对象；
+4. `git update-ref refs/ai-team/peers/<slug> <commit>`：原子更新本机专属引用。
+
+同步阶段，推送仅涉及个人独占引用（`git push origin refs/ai-team/peers/alice`），数学上不存在跨人推送冲突；拉取则通过单条通配符 Refspec 汇聚全队状态：
+
+```bash
+git fetch origin "+refs/ai-team/peers/*:refs/ai-team/remote-peers/*"
+```
+
+业务分支 `main` 与所有 `feature/*` 的提交历史保持零增量、零污染。对于无 Git 远端的局域网环境，内置 HTTP CRDT 端点（`POST /api/projects/<key>/sync/exchange`）提供同等语义的双向状态合并。
+
+### 4.2 Authoritative-Owner CRDT 合并与因果序防覆盖
+
+在多节点中继转发（例如节点 C 转发其缓存的节点 B 旧状态）或高速 CI 同秒写入场景下，单纯基于时间戳的 Last-Write-Wins（LWW）会导致陈旧二手缓存覆盖权威属主数据。合并算法实施三项硬约束：
+
+- **单调递增版本号（`rev`）**：每个 Peer 对自身记录维护严格递增的 `rev`，仅当 `incoming.rev > local.rev` 时覆盖；
+- **权威属主优先（Authoritative-Owner）**：当 `rev` 相等且时间戳落入同一秒内时，直接来自 `sender_peer == record.peer_slug` 的记录永远优于第三方中继缓存；
+- **工单消息因果序（`seq`）**：跨同事工单消息按严格递增 `seq` 排序去重，确保同秒连续追问不乱序。
+
+### 4.3 总监增量简报、撞车雷达与跨同事异步工单
+
+基于独占隐藏通道，团队日常协作被拆分为两类路径：
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant BobAI as Bob 本地 AI (feat/billing-v2)
+    participant BobAI as Bob 本地环境 (feat/billing-v2)
     participant RefB as refs/ai-team/peers/bob
     participant RefA as refs/ai-team/peers/alice
     participant AliceAI as Alice 的 AI 总监 (main)
     participant Alice as Alice
 
-    BobAI->>RefB: 推送轻量摘要 + 已跟踪改动文件（0 冲突，0 条 main 提交）
-    Alice->>AliceAI: 帮我看看 Bob 相对上次干了啥？
-    AliceAI->>RefB: git fetch origin "+refs/ai-team/peers/*:refs/ai-team/remote-peers/*"
-    AliceAI-->>Alice: 秒出增量简报（新增提交 / 任务 / 契约）+ 文件撞车预警（0 等待、0 消耗对方 Token）
+    BobAI->>RefB: 推送快照（最近提交 / DAG 任务 / 契约 / tracked 改动文件）
+    Alice->>AliceAI: 查询 Bob 相对上次检查的增量进展
+    AliceAI->>RefB: git fetch 全部队友 peers/* 隐藏引用
+    AliceAI-->>Alice: 输出已读游标增量 Diff 与跟踪文件撞车预警（0 消耗 Bob Token）
 
-    Alice->>AliceAI: 帮我问下 Bob，v2 里 tier 字段还兼容吗？
-    AliceAI->>RefA: 写入工单 Q-96ab 并推送至 refs/ai-team/peers/alice
-    Note over BobAI,RefA: Bob 下次开会话（SessionStart 亚 50ms 读缓存 + 后台拉取）自动路由给对外总监代理；外部文本强制隔离为只读不可信数据；同一工单超 2 轮触发 L2 熔断升级人类拍板
+    Alice->>AliceAI: 发起跨同事核查：v2 checkout schema 中 tier 字段是否保持可选？
+    AliceAI->>RefA: 创建工单 Q-96ab 并推送至个人独占引用 refs/ai-team/peers/alice
+    RefA-->>BobAI: SessionStart 亚 50ms 读本地缓存 + detached 后台静默 fetch
+    BobAI->>BobAI: 路由至对外总监代理，包裹在 untrusted-peer-ticket 只读沙盒边界防注入
+    BobAI-->>RefB: 起草带代码证据答复并推送（L2 往返达 2 轮上限自动熔断升级人类）
 ```
 
-这套机制在实际团队里非常顺手，核心原因有四条：
+- **高频进度核查（Director Digest + 撞车雷达）**：通过本地持久化游标比对增量提交、完工任务与接口契约变化；同时仅交叉比对各节点 `git tracked` 的已修改源码路径（严格排除未跟踪的本地私有文件），在提交 Pull Request 之前提前暴露并行修改同一文件的合并冲突风险。
+- **跨同事异步工单（安全边界与防死循环）**：提问方无需知晓对方内部岗位划分，直接按同事称呼或 `peer_slug` 投递至对方在驾驶舱指定的对外总监代理。接收端强制执行两项安全护栏：
+  1. **防间接提示词注入（Indirect Prompt Injection）**：外部同事工单文本在钩子与信箱中统一包裹在 `<untrusted-peer-ticket>` 只读沙盒标记内，明确声明为不可信数据，仅允许只读核查本地代码并起草答复，禁止自动执行命令或写入代码；
+  2. **L2 熔断器与非阻塞启动**：同一工单自动往返超过 2 轮即自动置为 `escalated_to_humans`；`SessionStart` 后台拉取通过 `DETACHED_PROCESS | CREATE_NO_WINDOW`（POSIX 为 `start_new_session=True`）及 `GIT_TERMINAL_PROMPT=0` 执行，绝不阻塞编辑器或 CLI 启动。
 
-1. **每人独占一条 Ref，数学上零推送冲突、零污染 `main`**：Alice 只推 `refs/ai-team/peers/alice`，Bob 只推 `refs/ai-team/peers/bob`。仓库的 `main` 和任何 `feature` 分支都不会多出哪怕一条同步 commit，也不会出现多人并发 `non-fast-forward` 推送报错。
-2. **90% 的“查队友进度”零等待、零打扰**：Alice 问自己的 AI 总监“Bob 相对上次干了啥”，本地基于已读游标做增量 diff，立刻就能看到 Bob 新推的提交、任务和接口变化；如果两人同时改了同一个**已跟踪源码文件**（严格排除未跟踪的私有/临时文件），在提 PR 之前就提前报撞车预警。
-3. **跨同事提问不记内部角色名 + 内置防注入与防死循环**：Alice 只需要按称呼“Bob”提问，系统自动路由到 Bob 在驾驶舱指定的对外 AI 总监代理；为了防止恶意或误操作文本诱导对方 AI 跑命令，所有跨同事工单在恢复钩子里都被显式标记为**只读不可信数据（`<untrusted-peer-ticket>`）**，只允许只读核查代码并起草答复；同一工单默认最多自动来回 **2 轮（L2 熔断）**，防止两个 AI 互相客套烧光额度。
-4. **没配 Git 远端 / 跨技术栈队友零门槛**：内网无 Git 远端时，Web 驾驶舱自带局域网 HTTP CRDT 双向互同步；非 Python 栈（前端/Go/Java）同事直接从 GitHub Releases 下载免 Python 独立二进制即可使用，还能一键导入团队静态模板 JSON。
-
-![跨同事协同、总监简报与工单面板](assets/cockpit-sync-dark.png)
+![跨同事同步通道、总监增量简报与跨人问答工单](assets/cockpit-sync-dark.png)
 
 ---
 
-## 四、和其他常见用法的客观对比
+## 5. 架构对比与工程取舍
 
-| 维度 | 单窗口从头聊到尾 | 多窗口手动复制粘贴 | 全自动 Agent Swarm | **AI Team Hub (Team OS)** |
+| 评估维度 | 单会话长对话 | 多窗口人工协调 | 全自动 Agent Swarm | AI Team Hub (Team OS) |
 | :--- | :--- | :--- | :--- | :--- |
-| **长任务防失忆** | 压缩后极易丢约束 | 靠人脑记进度 | 上下文碎片化 | 四维健康度预警 + `PreCompact`/`SessionStart` 钩子 + ≤200 行交接档案 |
-| **多 Worktree 可见性** | 无 | 手动切目录 `git status` | 较弱 | 只读 Worktree 雷达（分支、脏文件、落后 `main` 计数） |
-| **跨岗位联动** | 无分工 | 人工复制粘贴 | 容易互相死循环烧 Token | 哈希 ID 任务 DAG（完工自动解锁 + 投递信箱）+ L2 轮数熔断 |
-| **跨引擎混编** | 绑定单一工具 | 勉强人工拼 | 通常绑定单一厂商 | 跨 Claude Code / Codex / OpenCode / Cursor / T3 统一协议 |
-| **多人团队协作** | 各自为战 | 靠聊天软件传话 | 极少覆盖 | 独占隐藏 Git Ref（零污染 `main`）+ 撞车雷达 + 跨同事总监工单 |
-| **部署依赖** | 无 | 无 | 通常依赖重型框架/API 网关 | **零第三方依赖**（纯 Python 标准库 / 独立单文件二进制） |
+| **长周期上下文一致性** | 压缩后约束易丢失 | 依赖人工复制记忆 | 角色状态碎片化 | 四维健康度状态机 + 生命周期钩子 + ≤200 行交接文档 |
+| **并行 Worktree 可观测性** | 无 | 需逐目录执行 `git status` | 较弱 | 只读 Worktree 雷达 + T3 定时作业雷达 |
+| **跨角色任务编排** | 无 | 人工轮询与转述 | 无界交互易空转烧 Token | 哈希 ID 任务 DAG（自动解锁 + 信箱）+ L2 轮数熔断 |
+| **多引擎兼容能力** | 绑定单一客户端 | 无统一协议 | 多绑定单一厂商 SDK | 跨 Claude / Codex / OpenCode / Cursor / T3 统一协议 |
+| **多人协作与代码库洁净度** | 无 | 依赖即时通讯工具 | 覆盖较少 | Per-Peer 隐藏 Git Ref（零 `main` 污染）+ CRDT + 撞车预警 |
+| **运行时与安全边界** | 轻 | 轻 | 依赖重型编排框架与远程服务 | 零第三方依赖 / 独立二进制；本地优先 + 防注入只读边界 |
+
+### 显式非目标（Non-Goals）
+
+为控制复杂度并保证生产可控性，系统在设计阶段明确排除以下特性：
+1. **不做无界全自动多 Agent 自治循环**：所有协作严格遵守权限分级——L1 只读查询全自动、L2 跨岗/跨人协查受 2 轮熔断约束、L3 生产变更（合入 `main`、推送远端、修改定时任务）必须经门禁校验与人工授权。
+2. **不引入中心化云服务**：零账号体系、零第三方服务器中转，全部状态驻留本地磁盘与团队自有 Git 仓库或局域网。
+3. **不破坏宿主 Agent 原有配置**：对 `AGENTS.md`、`CLAUDE.md`、`config.toml`、`settings.json` 均采用带边界标记块的幂等更新或 JSON 深度合并，支持 `--dry-run` 预演。
 
 ---
 
-## 五、我们刻意“不做什么”（工程边界）
+## 6. 快速验证与部署
 
-技术项目不能光吹优点，把不做的事说清楚同样重要：
+系统内置无侵入交互式演示沙盒（`demo --serve`），可在隔离临时目录中自动构造含双 Worktree、DAG 依赖与已达成契约的标准全栈项目，用于在不接触业务仓库的前提下完整验证全部特性。
 
-- **不做失控的全自动 Swarm 聊天室**：不让十几个 Agent 在后台无休止地互相发消息空转烧 Token。协作严格分层——L1 只读查岗全自动、L2 跨岗/跨同事协查最多 2 轮熔断、L3 生产变更（合入 `main`/推远端/改定时）必须人类授权。
-- **不替你托管云端服务器**：没有账号注册、不上传你的代码或对话到任何 SaaS；一切都在你本机与你自己的 Git 仓库 / 局域网内闭环。
-- **不侵入篡改你的全局配置**：安装器对 `AGENTS.md`、`CLAUDE.md`、`config.toml`、`settings.json` 全部采用带边界标记块的无损追加或 JSON 深度合并，随时可 `--dry-run` 预览。
+### 方式 A：免 Python 独立二进制（适合前端 / Go / Java / Rust 团队成员）
 
----
-
-## 六、60 秒试跑（含 5 秒交互式 Demo 沙盒）
-
-不想先动自己正式仓库的话，直接跑一遍内置的 **ACME SaaS Demo 沙盒**（会自动在临时目录建一个带 2 个 Worktree、DAG 任务和接口契约的演示项目）：
-
-### 方式 A · 免 Python 独立二进制（适合前端 / Go / Java 同学）
-
-去 [GitHub Releases](https://github.com/zorodjiang-bot/ai-team-hub/releases) 下载对应平台的可执行文件（`windows-x64.exe` / `macos-arm64` / `linux-x64`）：
+从 [GitHub Releases](https://github.com/zorodjiang-bot/ai-team-hub/releases) 获取对应平台单文件可执行程序（`windows-x64.exe` / `macos-arm64` / `linux-x64`）：
 
 ```bash
-# 1. 一键无损挂载 team-os Skill、规则触发器、防压缩钩子与 MCP
+# 无损挂载 team-os Skill、全局规则触发器、PreCompact/SessionStart 钩子与 MCP 配置
 ./ai-team-hub install --all
 
-# 2. 5 秒拉起交互式演示驾驶舱（浏览器打开 http://127.0.0.1:8765）
+# 在隔离临时目录拉起 ACME SaaS 演示项目与本地 Web 驾驶舱 (http://127.0.0.1:8765)
 ./ai-team-hub demo --serve
 ```
 
-### 方式 B · Python 3.10+ 源码安装（零第三方依赖）
+### 方式 B：Python 3.10+ 源码安装（零第三方依赖）
 
 ```bash
 git clone https://github.com/zorodjiang-bot/ai-team-hub.git
 cd ai-team-hub
 pip install -e .
 
-# 无损挂载到本机已检测到的 Claude Code / Codex / OpenCode / Antigravity / T3
-team-hub-install --all
-
-# 5 秒跑起 Demo 沙盒体验完整驾驶舱
+ai-team-hub install --all
 ai-team-hub demo --serve
 ```
 
-### 接入你自己的真实项目
+### 接入生产仓库与开启多人同步
 
 ```bash
-# 初始化岗位编制（内置 fullstack-app / quant-research / indie-game / blank 四套模板）
-ai-team-hub init --project /path/to/your-repo --template fullstack-app
+# 1. 初始化项目静态编制（内置 fullstack-app / quant-research / indie-game / blank 模板）
+ai-team-hub init --project /path/to/repo --template fullstack-app
 
-# 按需打开本地驾驶舱（平时不用常驻后台进程，关掉也不影响 MCP 工作）
+# 2. 按需启动本地 Web 驾驶舱（无常驻后台守护进程，关闭不影响 MCP 与钩子）
 ai-team-hub serve
 
-# 多人协同时配置自己的对外名片，并推送到个人隐藏通道（零污染 main）
-ai-team-hub sync profile --project /path/to/your-repo --owner "Alice" --slug alice --director tech-director
-ai-team-hub sync push --project /path/to/your-repo --remote origin --note "完成 Billing v2 接口契约"
+# 3. 多人协作：登记对外名片并推送至个人独占隐藏引用（零污染 main）
+ai-team-hub sync profile --project /path/to/repo --owner "Alice" --slug alice --director tech-director
+ai-team-hub sync push --project /path/to/repo --remote origin --note "Freeze Billing v2 OpenAPI contract"
+
+# 4. 增量查询队友进展与发起跨同事总监工单
+ai-team-hub sync digest --project /path/to/repo --peer bob --fetch
+ai-team-hub sync ask --project /path/to/repo --to bob --subject "Billing v2 tier field" --body "Confirm backward compatibility for checkout UI" --push
 ```
 
 ---
 
-欢迎在评论区聊聊你平时同时开几个 AI Coding 窗口、遇到过哪些上下文失忆或多人协作踩坑；如果对架构设计、MCP 工具裁剪或 Git 隐藏通道同步有改进建议，也欢迎直接提 Issue / PR：[github.com/zorodjiang-bot/ai-team-hub](https://github.com/zorodjiang-bot/ai-team-hub)。
+项目源码、架构测试套件与三平台独立二进制构建脚本均开源于 [github.com/zorodjiang-bot/ai-team-hub](https://github.com/zorodjiang-bot/ai-team-hub)，欢迎就上下文健康度阈值、Git Orphan Ref 同步协议与 MCP 工具裁剪提出技术讨论与 PR。
