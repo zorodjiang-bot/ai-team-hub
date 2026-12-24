@@ -1,0 +1,17 @@
+{
+  "name": "AI Team Hub · 研发驾驶舱",
+  "short_name": "AI Team Hub",
+  "description": "Cross-project persistent multi-role AI engineering team OS Web Cockpit",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "icons": [
+    {
+      "src": "/app-icon.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

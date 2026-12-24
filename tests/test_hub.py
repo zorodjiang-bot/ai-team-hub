@@ -860,6 +860,69 @@ class TestAITeamHubV21(unittest.TestCase):
         self.assertEqual(radar["tasks"][0]["owner_role_id"], "data-lead")
         self.assertEqual(radar["tasks"][0]["run_count"], 5)
 
+    def test_v25_desktop_app_icons_and_shortcut(self):
+        """Verify custom desktop app icons, manifest serving, port fallback, and Windows .lnk installer."""
+        from ai_team_hub import desktop_app, server as hub_server
+
+        self.assertTrue(desktop_app.icon_ico_path().is_file())
+        s1 = desktop_app._bind_app_server(host="127.0.0.1", preferred_port=0)
+        t1 = threading.Thread(target=s1.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        t1.start()
+        try:
+            base = f"http://127.0.0.1:{s1.server_port}"
+            self.assertTrue(desktop_app.is_hub_server_alive(s1.server_port))
+
+            with urllib.request.urlopen(f"{base}/favicon.ico", timeout=5) as r:
+                self.assertEqual(r.status, 200)
+                self.assertEqual(r.headers.get("Content-Type"), "image/x-icon")
+                self.assertEqual(r.read()[:4], b"\x00\x00\x01\x00")
+            with urllib.request.urlopen(f"{base}/app-icon.png", timeout=5) as r:
+                self.assertEqual(r.status, 200)
+                self.assertEqual(r.headers.get("Content-Type"), "image/png")
+                self.assertEqual(r.read()[:8], b"\x89PNG\r\n\x1a\n")
+            with urllib.request.urlopen(f"{base}/manifest.webmanifest", timeout=5) as r:
+                self.assertEqual(r.status, 200)
+                self.assertEqual(json.loads(r.read().decode("utf-8"))["short_name"], "AI Team Hub")
+
+            # Busy preferred port must cleanly fall back to an ephemeral free port.
+            s2 = desktop_app._bind_app_server(host="127.0.0.1", preferred_port=s1.server_port)
+            try:
+                self.assertNotEqual(s2.server_port, s1.server_port)
+                self.assertGreater(s2.server_port, 0)
+            finally:
+                s2.server_close()
+        finally:
+            s1.shutdown()
+            s1.server_close()
+            t1.join(timeout=3)
+
+        self.assertTrue(desktop_app._state_file().parent.is_dir())
+        self.assertTrue(desktop_app._profile_dir().is_dir())
+        cmd = desktop_app.build_app_browser_cmd("chrome.exe", "http://127.0.0.1:8765/", self.tmp_root / "prof")
+        self.assertIn("--app=http://127.0.0.1:8765/", cmd)
+        self.assertTrue(any(a.startswith("--user-data-dir=") for a in cmd))
+
+        if os.name == "nt":
+            out_dir = self.tmp_root / "desktop_out"
+            res = desktop_app.install_windows_desktop_shortcut(desktop_dir=out_dir)
+            lnk = Path(res["shortcut_path"])
+            self.assertTrue(res["ok"] and lnk.is_file())
+            ps_check = (
+                "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); "
+                "$lnk = [Console]::In.ReadToEnd() | ConvertFrom-Json; "
+                "$ws = New-Object -ComObject WScript.Shell; "
+                "$sc = $ws.CreateShortcut($lnk); "
+                "[pscustomobject]@{target=$sc.TargetPath;args=$sc.Arguments;icon=$sc.IconLocation} | ConvertTo-Json"
+            )
+            cp = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_check],
+                input=json.dumps(str(lnk), ensure_ascii=True),
+                capture_output=True, text=True, encoding="utf-8", timeout=15, check=True,
+            )
+            meta = json.loads(cp.stdout)
+            self.assertIn("serve --app", meta["args"])
+            self.assertTrue(meta["icon"].lower().endswith("app_icon.ico,0"))
+
 
 if __name__ == "__main__":
     unittest.main()

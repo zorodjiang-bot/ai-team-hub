@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import socket
+import time
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -99,21 +101,33 @@ class TeamHubHandler(BaseHTTPRequestHandler):
         return json.loads(body) if body.strip() else {}
 
     def _serve_static(self, rel_path: str) -> None:
+        aliases = {
+            "favicon.ico": ("app_icon.ico", "image/x-icon"),
+            "app-icon.png": ("app_icon.png", "image/png"),
+            "app-icon.svg": ("app_icon.svg", "image/svg+xml"),
+            "manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+        }
         clean = rel_path.lstrip("/") or "index.html"
+        override_ctype: str | None = None
+        if clean in aliases:
+            clean, override_ctype = aliases[clean]
         target = (UI_DIR / clean).resolve()
         if not target.is_relative_to(UI_DIR.resolve()) or not target.is_file():
             self._send_json({"error": "Not found"}, status=404)
             return
-        ctype, _ = mimetypes.guess_type(str(target))
+        guessed, _ = mimetypes.guess_type(str(target))
+        ctype = override_ctype or guessed or "application/octet-stream"
         data = target.read_bytes()
         self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
+        ct_header = ctype if ctype.startswith("image/") else f"{ctype}; charset=utf-8"
+        self.send_header("Content-Type", ct_header)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
     def do_GET(self) -> None:  # noqa: N802
+        self.server.last_active = time.monotonic()  # type: ignore[attr-defined]
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
@@ -265,6 +279,7 @@ class TeamHubHandler(BaseHTTPRequestHandler):
             self._send_json({"error": str(exc)}, status=400)
 
     def do_POST(self) -> None:  # noqa: N802
+        self.server.last_active = time.monotonic()  # type: ignore[attr-defined]
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         try:
@@ -651,11 +666,22 @@ def _match(path: str, pattern: str) -> list[str] | None:
     return [urllib.parse.unquote(g) for g in m.groups()]
 
 
+class _HubHTTPServer(ThreadingHTTPServer):
+    # Prevent Windows SO_REUSEADDR from silently double-binding an already-listening port.
+    allow_reuse_address = os.name != "nt"
+
+
+def build_server(*, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+    httpd = _HubHTTPServer((host, port), TeamHubHandler)
+    httpd.last_active = time.monotonic()  # type: ignore[attr-defined]
+    return httpd
+
+
 def run_server(*, host: str = "127.0.0.1", port: int = 8765) -> None:
-    httpd = ThreadingHTTPServer((host, port), TeamHubHandler)
-    print(f"AI Team Hub Web Cockpit v{__version__} running at http://{host}:{port}")
+    httpd = build_server(host=host, port=port)
+    print(f"AI Team Hub Web Cockpit v{__version__} running at http://{host}:{httpd.server_port}")
     if host == "0.0.0.0":
-        print(f"LAN access URL: http://{_lan_ip()}:{port}")
+        print(f"LAN access URL: http://{_lan_ip()}:{httpd.server_port}")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

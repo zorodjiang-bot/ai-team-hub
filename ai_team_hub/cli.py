@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -28,6 +29,12 @@ def _read_optional_stdin_json() -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if sys.stdin is None:
+        sys.stdin = open(os.devnull, "r", encoding="utf-8")
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     parser = argparse.ArgumentParser(prog="ai-team-hub", description="AI Team Hub (Team OS) CLI")
     parser.add_argument("--version", action="version", version=f"ai-team-hub {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -251,9 +258,13 @@ def main(argv: list[str] | None = None) -> int:
     p_sync = sub.add_parser("sync-agents", help="Sync global rules & skills across Coding Agents")
     p_sync.add_argument("--check", action="store_true")
 
-    p_srv = sub.add_parser("serve", help="Run AI Team Hub Web Cockpit server")
+    p_srv = sub.add_parser("serve", help="Run AI Team Hub Web Cockpit server (or standalone desktop app)")
     p_srv.add_argument("--host", default="127.0.0.1")
     p_srv.add_argument("--port", type=int, default=8765)
+    p_srv.add_argument("--app", action="store_true", help="Launch as a standalone windowless desktop app window")
+    p_srv.add_argument("--idle", type=int, default=3600, help="Idle auto-exit seconds in fallback mode")
+    p_srv.add_argument("--install-desktop-shortcut", action="store_true", help="Install Windows Desktop shortcut with custom app icon")
+    p_srv.add_argument("--desktop-dir", default=None, help="Optional target directory for desktop shortcut")
 
     args = parser.parse_args(argv)
 
@@ -542,6 +553,15 @@ def main(argv: list[str] | None = None) -> int:
         return sync_agent_configs.sync_all(check_only=args.check)
 
     if args.cmd == "serve":
+        if args.install_desktop_shortcut:
+            from ai_team_hub import desktop_app
+
+            _print_json(desktop_app.install_windows_desktop_shortcut(desktop_dir=args.desktop_dir, port=args.port))
+            return 0
+        if args.app:
+            from ai_team_hub import desktop_app
+
+            return desktop_app.launch_desktop_app(host=args.host, port=args.port, idle_seconds=max(60, int(args.idle or 3600)))
         from ai_team_hub import server
 
         server.run_server(host=args.host, port=args.port)
