@@ -31,6 +31,7 @@ const state = {
   bundle: null,
   activeTab: (urlTab && VIEW_META[urlTab]) ? urlTab : (localStorage.getItem("ath_tab") || "roles"),
   editingRoleId: null,
+  readModelChain: null,
   docRoleId: null,
   completingTaskId: null,
   replyingTicketId: null,
@@ -172,6 +173,8 @@ async function loadProject(pkey) {
 
 function renderEmptyHub() {
   $("kpiStrip").innerHTML = "";
+  $("modelHealth").classList.add("hidden");
+  $("automationSection").classList.add("hidden");
   $("permanentGrid").innerHTML = `<div class="empty">点击左侧「+ 接入 / 新建项目」，30 秒初始化你的第一支 AI 团队。</div>`;
   $("ephemeralGrid").innerHTML = "";
 }
@@ -179,6 +182,7 @@ function renderEmptyHub() {
 function renderAll() {
   if (!state.bundle) return;
   renderKpis();
+  renderModelHealth();
   renderRoleGrids();
   renderWorktreeRadar();
   renderScheduleRadar();
@@ -274,6 +278,71 @@ function isDirectorRole(r) {
   return r.category === "lead" || (fb && r.role_id === fb);
 }
 
+function renderModelHealth() {
+  const panel = $("modelHealth");
+  const { model_health: health, model_watch: watch } = state.bundle;
+  panel.classList.toggle("hidden", !health && !watch);
+  if (!health && !watch) return;
+
+  const watchLabel = { ok: "监听正常", error: "监听异常", off: "监听未开启", stale: "监听记录已过期" };
+  const watchText = [watchLabel[watch?.status] || "暂无监听记录",
+    watch?.tracked != null && `跟踪 ${watch.tracked} 项`, watch?.updated_at && formatShortTime(watch.updated_at)];
+  const issues = [watch?.error, ...(watch?.alerts || []).map((a) => `${a.role_id} · ${a.reason}`)].filter(Boolean);
+  const labels = { cooldown: "冷却中", exhausted: "已耗尽", low: "余额偏低", available: "有余额", unknown: "用量未知" };
+  const grouped = new Map();
+  for (const row of health || []) {
+    const key = JSON.stringify([row.provider, !!row.model, row.status, row.remaining_percent, row.reason, row.until]);
+    if (!grouped.has(key)) grouped.set(key, { ...row, models: [] });
+    if (row.model) grouped.get(key).models.push(row.model);
+  }
+  const channels = [...grouped.values()].map((row) => {
+    const name = [row.provider, row.models.join("、")].filter(Boolean).join(" / ");
+    const label = labels[row.status] || "用量未知";
+    const remaining = row.remaining_percent;
+    const percent = remaining > 0 && remaining < 0.01 ? "<0.01" : remaining?.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+    const quota = remaining == null ? "" : `剩余 ${percent}%`;
+    const time = row.until && formatShortTime(row.until * 1000);
+    const expiry = time && (row.status === "cooldown" ? `冷却至 ${time}` : `${time} 重置`);
+    const warning = ["low", "cooldown", "exhausted"].includes(row.status);
+    return `<li>
+      <span class="mono">${escapeHtml(name)}</span>
+      <span class="${warning ? "model-warning" : ""}">${escapeHtml([label, quota].filter(Boolean).join(" · "))}</span>
+      <span>${escapeHtml([row.reason, expiry].filter(Boolean).join(" · "))}</span>
+    </li>`;
+  });
+  panel.innerHTML = `
+    <div class="model-heading">
+      <h4>模型渠道与监听</h4>
+      <span class="${["error", "stale"].includes(watch?.status) ? "model-warning" : ""}">
+        ${escapeHtml(watchText.filter(Boolean).join(" · "))}
+      </span>
+    </div>
+    ${issues.map((message) => `<div class="model-warning">${escapeHtml(message)}</div>`).join("")}
+    ${channels.length ? `<ul>${channels.join("")}</ul>` : '<div class="sub">暂无渠道用量或冷却记录</div>'}`;
+}
+
+function renderRoleModels(role) {
+  const { active_model: active, executed_model: executed, model_event: event } = role.runtime;
+  const describe = (entry) => [entry.provider, entry.model, entry.effort === "default" ? "默认" : entry.effort].filter(Boolean).join(" / ");
+  const primary = role.model_binding ? describe(role.model_binding) : "尚未指定";
+  const backups = role.model_fallbacks || [];
+  const reported = executed ? [active?.provider, executed].filter(Boolean).join(" / ") : active && describe(active);
+  const status = { ready: "待启动", blocked: "受阻", exhausted: "无可用候选", active: "已上岗" }[event?.status];
+  const rank = Number.isInteger(event?.index) ? (event.index ? `备选 ${event.index}` : "主模型") : "";
+  const planned = event?.status === "ready" && event.binding && describe(event.binding);
+  const detail = status && [status, planned, event.reason || rank, event.at && formatShortTime(event.at)].filter(Boolean).join(" · ");
+  const warning = event?.status === "blocked" || event?.status === "exhausted";
+  return `
+    <div class="role-models">
+      <div>主模型 <span class="mono">${escapeHtml(primary)}</span>
+        <span class="model-count" title="${escapeHtml(backups.map(describe).join("\n"))}">备选 ${backups.length}</span>
+        ${role.model_scope === "local" ? '<span class="model-count local-scope">本机覆盖</span>' : ""}
+      </div>
+      <div>${reported ? `${executed ? "实际执行" : "已核对绑定"} <span class="mono">${escapeHtml(reported)}</span>` : "尚无运行回报"}</div>
+      ${detail ? `<div class="${warning ? "model-warning" : ""}">${escapeHtml(detail)}</div>` : ""}
+    </div>`;
+}
+
 function renderRoleCard(r) {
   const catKey = state.bundle.categories[r.category] ? r.category : "dev";
   const cat = state.bundle.categories[catKey] || { label: r.category };
@@ -329,7 +398,7 @@ function renderRoleCard(r) {
         <button class="btn btn-secondary btn-xs" data-act="doc" data-id="${escapeHtml(r.role_id)}">交接记忆</button>
         <button class="btn btn-ghost btn-xs" data-act="edit" data-id="${escapeHtml(r.role_id)}">编辑</button>
       </div>
-      <div class="role-actions-primary">
+      <div class="role-actions-primary${r.tenure === "automation" ? " hidden" : ""}">
         ${
           r.tenure === "permanent"
             ? `<button class="btn ${needsHandoff ? "btn-handoff-urgent" : "btn-secondary"} btn-xs" data-act="handoff" data-id="${escapeHtml(r.role_id)}">${needsHandoff ? "⚡ 立即换班" : "触发换班"}</button>`
@@ -358,8 +427,6 @@ function renderRoleCard(r) {
             <span class="role-cat-tag">${escapeHtml(cat.label)}</span>
             <span>·</span>
             <span class="mono">${escapeHtml(r.role_id)}</span>
-            <span>·</span>
-            <span class="mono">${escapeHtml(r.model_binding.model)}</span>
           </div>
         </div>
       </div>
@@ -376,6 +443,7 @@ function renderRoleCard(r) {
         >${isStarred ? "★ 已关注" : "☆ 关注"}</button>
       </div>
     </div>
+    ${renderRoleModels(r)}
   `;
 
   const cardClasses = [
@@ -437,6 +505,9 @@ function renderRoleGrids() {
   const roles = state.bundle.roles || [];
   const allPerm = roles.filter((r) => r.tenure === "permanent");
   const eph = roles.filter((r) => r.tenure === "ephemeral");
+  const automation = roles.filter((r) => r.tenure === "automation");
+  $("automationSection").classList.toggle("hidden", !automation.length);
+  $("automationGrid").innerHTML = automation.map(renderRoleCard).join("");
 
   // Sort permanent roles: Director first -> Starred watchlist -> Red/Yellow alerts -> Healthy
   const sortedPerm = [...allPerm].sort((a, b) => {
@@ -1243,35 +1314,213 @@ function populateFormSelects() {
     opt.textContent = v.label;
     catSel.appendChild(opt);
   });
-
-  const mSel = $("fModelPreset");
-  mSel.innerHTML = "";
-  state.bundle.default_models.forEach((m) => {
-    const opt = document.createElement("option");
-    opt.value = JSON.stringify({ provider: m.provider, model: m.model, effort: m.effort });
-    opt.textContent = m.label;
-    mSel.appendChild(opt);
-  });
 }
 
-function applyTierDefaults() {
-  const tiers = state.bundle?.context_tiers || {};
-  let tierKey = $("fContextTier").value;
-  if (tierKey === "auto") {
-    try {
-      const mb = JSON.parse($("fModelPreset").value);
-      const low = `${mb.provider || ""} ${mb.model || ""}`.toLowerCase();
-      tierKey = /gemini|astra|1m|400k/.test(low) ? "large_1m" : "standard_200k";
-    } catch {
-      tierKey = "large_1m";
+function setupModelEditor(role) {
+  const list = $("modelChain");
+  const catalog = state.bundle.model_catalog;
+  const synced = !!catalog?.models?.length;
+  const models = synced ? catalog.models : state.bundle.default_models;
+  const providers = [...new Set(models.map((m) => m.provider))];
+  const same = (a, b) => a.provider === b.provider && a.model === b.model;
+  const match = (entry) => models.find((model) => same(model, entry));
+  const binding = ({ provider, model, effort = "default" }) => ({ provider, model, effort });
+  const primary = role ? role.model_binding || state.bundle.default_models[0] : models[0];
+  const entries = [primary, ...(role?.model_fallbacks || [])].map(binding);
+  const manual = new Set(entries.filter((entry) => !match(entry)));
+
+  const expired = catalog?.updated_at && Date.now() - Date.parse(catalog.updated_at) > 15 * 60 * 1000;
+  const notices = synced
+    ? [`T3 目录 · ${providers.length} 个实例，${models.length} 个模型 · ${formatShortTime(catalog.updated_at)} 同步`]
+    : [catalog?.updated_at ? "T3 目录为空" : "T3 目录未同步", "内置预设未经验证"];
+  if (expired) notices.push("目录已过期");
+  if (catalog?.partial?.length) notices.push(`${catalog.partial.join("、")} 的目录不完整`);
+  if (expired || !synced) notices.push("请将目录同步口令发给总监，同步后刷新并重新打开编辑窗口");
+  $("modelCatalogInfo").textContent = notices.join("。");
+  $("modelPolicyHint").textContent = role?.tenure === "automation"
+    ? "保存只更新编制，不会改动 T3 定时任务。"
+    : "上岗或换班时按顺序检查候选。保存不会切换现役对话。";
+
+  const local = $("localModels");
+  const wasLocal = role?.model_scope === "local";
+  const projectRole = state.bundle.config?.roles?.find((r) => r.role_id === role?.role_id);
+  $("modelScope").classList.toggle("hidden", !role);
+  local.checked = wasLocal;
+  function showScopeHint() {
+    $("scopeHint").textContent = local.checked
+      ? "主备模型只保存在这台机器。换班阈值和其他岗位设置仍写入项目。"
+      : wasLocal ? "保存将把当前主备模型写入项目，并移除本机覆盖。" : "主备模型将随岗位编制写入项目。";
+    $("scopeHint").classList.toggle("scope-warning", wasLocal && !local.checked);
+  }
+  showScopeHint();
+  local.onchange = () => {
+    showScopeHint();
+    applyTierDefaults();
+  };
+
+  // Keep explicit thresholds when switching the primary. Only untouched defaults follow its tier.
+  const fields = { warn_items: "fWarnItems", max_items: "fMaxItems", warn_runs: "fWarnRuns", max_runs: "fMaxRuns" };
+  const custom = new Set();
+  const hiddenOverrides = {};
+  function applyTierDefaults(initial = false) {
+    const main = local.checked ? projectRole?.model_binding || state.bundle.default_models[0] : entries[0];
+    const inferred = /gemini|astra|1m|400k/i.test(`${main.provider} ${main.model}`) ? "large_1m" : "standard_200k";
+    const tier = $("fContextTier").value;
+    const defaults = state.bundle.context_tiers[tier === "auto" ? match(main)?.context_tier || inferred : tier];
+    if (initial) {
+      for (const key of ["warn_compactions", "max_compactions", "warn_transcript_kb", "max_transcript_kb"]) {
+        const saved = role?.handoff_budget?.[key];
+        if (saved != null && saved !== defaults[key]) hiddenOverrides[key] = saved;
+      }
+    }
+    for (const [key, id] of Object.entries(fields)) {
+      if (initial) {
+        const saved = role?.handoff_budget?.[key];
+        if (saved != null && saved !== defaults[key]) {
+          custom.add(key);
+          $(id).value = saved;
+        }
+        $(id).oninput = () => custom.add(key);
+      }
+      if (!custom.has(key)) $(id).value = defaults[key];
     }
   }
-  const t = tiers[tierKey];
-  if (!t) return;
-  $("fWarnItems").value = t.warn_items;
-  $("fMaxItems").value = t.max_items;
-  $("fWarnRuns").value = t.warn_runs;
-  $("fMaxRuns").value = t.max_runs;
+  $("fContextTier").onchange = () => applyTierDefaults();
+  applyTierDefaults(true);
+
+  function validate() {
+    const seen = new Set();
+    for (const [i, entry] of entries.entries()) {
+      const key = JSON.stringify([entry.provider, entry.model]);
+      const error = Object.values(entry).some((value) => !value)
+        ? "请填写实例、模型和推理强度。"
+        : seen.has(key) ? "实例与模型重复，请更换模型或移除备选。" : "";
+      if (error) {
+        $("modelError").textContent = `${i ? "备选 " + i : "主模型"} · ${error}`;
+        return false;
+      }
+      seen.add(key);
+    }
+    $("modelError").textContent = "";
+    return true;
+  }
+
+  function move(from, to) {
+    if (from === to) return;
+    entries.splice(to, 0, entries.splice(from, 1)[0]);
+    render(to);
+  }
+
+  let dragging = null;
+  function render(focusIndex, focusField = "provider") {
+    list.replaceChildren();
+    entries.forEach((entry, i) => {
+      const row = document.createElement("li");
+      const typed = manual.has(entry);
+      const current = match(entry);
+      const efforts = new Set(["default", ...(current?.efforts || []), current?.effort || "default"]);
+      const known = !typed && current && efforts.has(entry.effort);
+      const source = !known ? "未验证" : synced ? "T3 目录" : "内置预设";
+      const rank = i ? `备选 ${i}` : "主模型";
+      row.innerHTML = `
+        <div class="model-rank" draggable="true" title="拖动调整顺序">
+          <strong>⠿ ${rank}</strong>
+          <small class="${known && synced ? "" : "model-warning"}">${source}</small>
+        </div>
+        <div class="model-actions">
+          <button type="button" class="btn btn-ghost btn-xs" data-switch>${typed ? "选单" : "手填"}</button>
+          <button type="button" class="btn btn-secondary btn-xs" data-up aria-label="上移${rank}" ${i ? "" : "disabled"}>↑</button>
+          <button type="button" class="btn btn-secondary btn-xs" data-down aria-label="下移${rank}" ${i === entries.length - 1 ? "disabled" : ""}>↓</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-remove aria-label="移除${rank}" ${i ? "" : "disabled"}>×</button>
+        </div>`;
+      const labels = { provider: "实例", model: "模型", effort: "推理强度" };
+      const choices = {
+        provider: providers,
+        model: models.filter((m) => m.provider === entry.provider).map((m) => m.model),
+        effort: [...new Set([...efforts, entry.effort])],
+      };
+      for (const [key, name] of Object.entries(labels)) {
+        const label = document.createElement("label");
+        label.className = `field model-${key}`;
+        label.textContent = name;
+        const input = document.createElement(typed ? "input" : "select");
+        input.setAttribute("aria-label", name);
+        input.required = true;
+        if (typed) {
+          input.type = "text";
+          input.placeholder = key === "effort" ? "default" : name + " ID";
+          input.oninput = () => {
+            entry[key] = input.value.trim();
+            validate();
+            if (!i) applyTierDefaults();
+          };
+        } else {
+          for (const value of choices[key]) {
+            const text = key === "effort" && value === "default" ? "服务商默认" : value;
+            input.add(new Option(text, value));
+          }
+          input.onchange = () => {
+            if (key === "effort") entry.effort = input.value;
+            else {
+              const selected = models.find((m) => key === "provider"
+                ? m.provider === input.value : m.provider === entry.provider && m.model === input.value);
+              entries[i] = binding(selected);
+            }
+            render(i, key);
+          };
+        }
+        input.value = entry[key];
+        input.title = key === "model" ? current?.label || entry.model : entry[key];
+        label.append(input);
+        row.append(label);
+      }
+      row.querySelector("[data-switch]").onclick = () => {
+        if (typed) {
+          manual.delete(entry);
+          if (!match(entry)) entries[i] = binding(models.find((m) => !entries.some((other) => same(m, other))) || models[0]);
+        } else manual.add(entry);
+        render(i);
+      };
+      row.querySelector("[data-up]").onclick = () => move(i, i - 1);
+      row.querySelector("[data-down]").onclick = () => move(i, i + 1);
+      row.querySelector("[data-remove]").onclick = () => {
+        manual.delete(entry);
+        entries.splice(i, 1);
+        render(Math.min(i, entries.length - 1));
+      };
+      row.ondragstart = (event) => {
+        dragging = i;
+        event.dataTransfer.setData("text/plain", rank);
+      };
+      row.ondragover = (event) => {
+        if (dragging == null || dragging === i) return;
+        event.preventDefault();
+        row.classList.add("drop-target");
+      };
+      row.ondragleave = () => row.classList.remove("drop-target");
+      row.ondragend = () => { dragging = null; };
+      row.ondrop = (event) => {
+        if (dragging == null) return;
+        event.preventDefault();
+        move(dragging, i);
+        dragging = null;
+      };
+      list.append(row);
+    });
+    validate();
+    applyTierDefaults();
+    list.children[focusIndex]?.querySelector(`.model-${focusField} > :is(input,select)`).focus();
+  }
+
+  $("addFallback").onclick = () => {
+    const next = models.find((m) => !entries.some((entry) => same(m, entry)));
+    const entry = next ? binding(next) : { provider: "", model: "", effort: "default" };
+    if (!next) manual.add(entry);
+    entries.push(entry);
+    render(entries.length - 1);
+  };
+  render();
+  return () => validate() ? { entries, hiddenOverrides } : null;
 }
 
 function openRoleModal(role = null, defaultTenure = "permanent") {
@@ -1281,6 +1530,7 @@ function openRoleModal(role = null, defaultTenure = "permanent") {
   $("fRoleId").value = role ? role.role_id : "";
   $("fRoleId").disabled = !!role;
   $("fTenure").value = role ? role.tenure : defaultTenure;
+  $("fTenure").disabled = role?.tenure === "automation";
   $("fCategory").value = role ? role.category : defaultTenure === "ephemeral" ? "explore" : "dev";
   const catMeta = state.bundle.categories[$("fCategory").value];
   $("fShortTag").value = role ? role.short_tag : catMeta.short;
@@ -1292,10 +1542,7 @@ function openRoleModal(role = null, defaultTenure = "permanent") {
   $("fOwnedPaths").value = role ? (role.owned_paths || []).join(", ") : "";
   $("fKeywords").value = role ? (role.routing_keywords || []).join(", ") : "";
   $("fContextTier").value = role ? role.handoff_budget?.context_tier || "auto" : "auto";
-  $("fWarnRuns").value = role ? role.handoff_budget.warn_runs : 35;
-  $("fMaxRuns").value = role ? role.handoff_budget.max_runs : 50;
-  $("fWarnItems").value = role ? role.handoff_budget.warn_items : 1500;
-  $("fMaxItems").value = role ? role.handoff_budget.max_items : 2400;
+  state.readModelChain = setupModelEditor(role);
   $("fHandoffMode").value = role ? role.handoff_mode : defaultTenure === "ephemeral" ? "never" : "ask";
   $("fRetireAction").value = role ? role.retire_action : "archive";
   $("fPinned").checked = role ? !!role.pinned : false;
@@ -1304,26 +1551,9 @@ function openRoleModal(role = null, defaultTenure = "permanent") {
   $("queueLaunchWrap").classList.toggle("hidden", !!role);
   $("btnDeleteRole").classList.toggle("hidden", !role);
 
-  if (role?.model_binding) {
-    const val = JSON.stringify({
-      provider: role.model_binding.provider,
-      model: role.model_binding.model,
-      effort: role.model_binding.effort || "xhigh",
-    });
-    const mSel = $("fModelPreset");
-    if (![...mSel.options].some((o) => o.value === val)) {
-      const opt = document.createElement("option");
-      opt.value = val;
-      opt.textContent = `${role.model_binding.provider} · ${role.model_binding.model}`;
-      mSel.appendChild(opt);
-    }
-    mSel.value = val;
-  } else {
-    applyTierDefaults();
-  }
-
   toggleDeliverableField();
   $("roleModal").classList.remove("hidden");
+  $("roleModal").querySelector(".modal").scrollTop = 0;
 }
 
 function toggleDeliverableField() {
@@ -1446,10 +1676,6 @@ function bindEvents() {
     $("fWorkspace").value = cat.default_workspace;
     $("fMission").value = cat.persona;
     $("fCanMerge").checked = !!cat.default_can_merge;
-  });
-  $("fContextTier").addEventListener("change", applyTierDefaults);
-  $("fModelPreset").addEventListener("change", () => {
-    if ($("fContextTier").value === "auto") applyTierDefaults();
   });
 
   $("taskRoleFilter").addEventListener("change", (e) => {
@@ -1991,6 +2217,12 @@ function bindEvents() {
 
   $("roleForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const selection = state.readModelChain();
+    if (!selection) {
+      $("modelError").scrollIntoView({ block: "center" });
+      return;
+    }
+    const original = state.bundle.roles.find((role) => role.role_id === state.editingRoleId);
     const rolePayload = {
       role_id: $("fRoleId").value.trim(),
       short_tag: $("fShortTag").value.trim(),
@@ -1999,12 +2231,16 @@ function bindEvents() {
       category: $("fCategory").value,
       workspace_mode: $("fWorkspace").value,
       branch_hint: $("fBranchHint").value.trim(),
-      model_binding: JSON.parse($("fModelPreset").value),
+      enabled: original?.enabled,
+      persona_prompt: original?.persona_prompt,
+      model_binding: selection.entries[0],
+      model_fallbacks: selection.entries.slice(1),
       mission: $("fMission").value.trim(),
       deliverable_goal: $("fDeliverable").value.trim(),
       owned_paths: $("fOwnedPaths").value,
       routing_keywords: $("fKeywords").value,
       handoff_budget: {
+        ...selection.hiddenOverrides,
         context_tier: $("fContextTier").value,
         warn_runs: Number($("fWarnRuns").value),
         max_runs: Number($("fMaxRuns").value),
@@ -2020,11 +2256,13 @@ function bindEvents() {
 
     try {
       if (state.editingRoleId) {
+        const scope = $("localModels").checked ? "local" : "project";
         await api(
           `/api/projects/${encodeURIComponent(state.currentKey)}/roles/${encodeURIComponent(state.editingRoleId)}`,
-          { method: "PUT", body: JSON.stringify({ role: rolePayload }) }
+          { method: "PUT", body: JSON.stringify({ role: rolePayload, model_scope: scope }) }
         );
-        showToast("岗位配置已保存并立即生效");
+        const saved = scope === "local" ? "主备模型已在本机保存" : "编制已写入项目";
+        showToast(saved + (rolePayload.tenure === "automation" ? "，T3 定时任务未变更" : "，现役对话的模型保持不变"));
       } else {
         await api(`/api/projects/${encodeURIComponent(state.currentKey)}/roles`, {
           method: "POST",
@@ -2140,10 +2378,16 @@ function bindEvents() {
     }
   });
 
+  const catalogCmd = () => `目标项目 ${JSON.stringify(state.bundle.project_root)}。先核对 Hub 工具清单。若旧连接缺少所需动作或字段，使用同一本机环境的 ai-team-hub mcp 新建标准输入输出连接，用 tools/list 核验，再用 tools/call 调用同名工具，每次显式传 project。仍不支持或先前投递结果不明时停止并说明，禁止重发。\n` +
+    `读取 T3 orchestrator_capabilities 的 providers。目录有截断且缺少岗位候选时按模型补查，合并后通过 team_handoff(action="sync_models", providers=完整合并结果) 更新本机目录。仅传实例、模型、选项与可用性字段，不传凭据。`;
+  $("copyModelCatalog").addEventListener("click", () => {
+    copyText(`只同步模型目录，不执行待办、不改编制或线程。\n${catalogCmd()}`, "已复制目录同步口令，请发给总监");
+  });
   const syncCmd = () => {
     if (!state.bundle) return;
     copyText(
-      `同步团队变更（项目：${state.bundle.project_name}，路径：${state.bundle.project_root}）`,
+      `同步团队变更，只执行已授权的动作。\n${catalogCmd()}\n用 team_status 核对本项目待办与本机主备。\n` +
+      `上岗、换班及恢复按 Team OS 协议调用 team_handoff(action="model_plan", role_id, action_id)。仅 ready 可执行，使用返回的 modelSelection。launch 复用 clientRequestId，configure 只操作经核实的原空闲线程。失败用 model_failure 回报，仅明确尚未执行的模型拒绝可顺延，状态不明停止，禁止重放。核验 T3 运行后用 team_heartbeat 携 action_id、attempt_id、active_model 和线程信息确认，成功后再归档旧代。`,
       "已复制同步口令，直接发给置顶的 [总监] 对话即可执行队列"
     );
   };

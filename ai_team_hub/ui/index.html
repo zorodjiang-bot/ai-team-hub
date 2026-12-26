@@ -88,6 +88,7 @@
         <!-- View 1: Overview, Roles & Worktree Radar -->
         <section class="tab-panel active" id="panel-roles">
           <section class="kpi-strip" id="kpiStrip"></section>
+          <section id="modelHealth" class="card model-health hidden" aria-label="模型渠道与监听"></section>
 
           <div class="section-head">
             <div>
@@ -109,6 +110,16 @@
             </div>
           </div>
           <div class="role-grid" id="ephemeralGrid"></div>
+
+          <section id="automationSection" class="hidden">
+            <div class="section-head mt-xl">
+              <div>
+                <h2>自动值班岗</h2>
+                <p class="sub">这里只编辑岗位编制。保存模型不会修改 T3 定时任务。</p>
+              </div>
+            </div>
+            <div class="role-grid" id="automationGrid"></div>
+          </section>
 
           <div class="card mt-xl">
             <div class="card-head-row">
@@ -407,7 +418,7 @@
 
   <!-- Modal: Role Add/Edit -->
   <div class="modal-backdrop hidden" id="roleModal">
-    <div class="modal">
+    <div class="modal modal-lg">
       <div class="modal-head">
         <h3 id="roleModalTitle">新增岗位</h3>
         <button class="btn btn-icon" data-close="roleModal">✕</button>
@@ -431,6 +442,7 @@
             <select id="fTenure">
               <option value="permanent">固定岗位（长期常驻 · 满阈值换代）</option>
               <option value="ephemeral">流动岗位（专题交付 · 完工归档）</option>
+              <option value="automation" hidden>自动值班岗（T3 定时任务独立管理）</option>
             </select>
           </label>
           <label class="field">
@@ -450,10 +462,6 @@
             <input type="text" id="fBranchHint" placeholder="例如 feat/api- 或 main" />
           </label>
           <label class="field">
-            <span>偏好模型</span>
-            <select id="fModelPreset"></select>
-          </label>
-          <label class="field">
             <span>上下文档位（自动匹配换班线）</span>
             <select id="fContextTier">
               <option value="auto">自动按模型窗口匹配（推荐）</option>
@@ -461,6 +469,24 @@
               <option value="standard_200k">200K 标准窗口档（黄 800 / 红 1400 条）</option>
             </select>
           </label>
+          <section class="model-editor" aria-labelledby="modelTitle">
+            <div class="model-heading">
+              <h4 id="modelTitle">主模型与兜底顺序</h4>
+              <button type="button" id="copyModelCatalog" class="btn btn-ghost btn-sm" title="发给总监，只更新本机可选模型">复制目录同步口令</button>
+              <button type="button" id="addFallback" class="btn btn-secondary btn-sm">+ 添加备选</button>
+            </div>
+            <p class="sub" id="modelCatalogInfo"></p>
+            <ol id="modelChain"></ol>
+            <p id="modelError" role="alert"></p>
+            <p class="sub" id="modelPolicyHint"></p>
+            <div id="modelScope" class="hidden">
+              <label class="check-field">
+                <input type="checkbox" id="localModels" aria-describedby="scopeHint" />
+                <span>仅本机覆盖主备模型</span>
+              </label>
+              <p class="sub" id="scopeHint" aria-live="polite"></p>
+            </div>
+          </section>
           <label class="field full">
             <span>核心职责与定位</span>
             <textarea id="fMission" rows="2" placeholder="一句话说清本岗位管什么、不管什么"></textarea>

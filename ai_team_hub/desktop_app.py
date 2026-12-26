@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ctypes
+import http.client
 import json
 import os
 import shutil
@@ -12,13 +13,11 @@ import subprocess
 import sys
 import time
 import traceback
-import urllib.error
-import urllib.request
 import webbrowser
 from pathlib import Path
 from typing import Any
 
-from ai_team_hub import core
+from ai_team_hub import __version__, core
 
 DEFAULT_APP_PORT = 8765
 DEFAULT_SHORTCUT_NAME = "AI Team Hub.lnk"
@@ -96,33 +95,42 @@ def _port_in_use(host: str, port: int) -> bool:
 
 
 def is_hub_server_alive(port: int, *, host: str = "127.0.0.1", timeout: float = 0.6) -> bool:
-    """Return True if an AI Team Hub Web Cockpit server is already serving /api/health on host:port."""
-    if port <= 0:
+    """Reuse only this version of the cockpit, directly on the probed port."""
+    if not 0 < port <= 65535:
         return False
-    url = f"http://{host}:{port}/api/health"
-    req = urllib.request.Request(url, headers={"Host": f"{host}:{port}"})
+    # Bypass system proxies and redirects so another listener cannot be mistaken for the Hub.
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        conn.request("GET", "/api/health")
+        with conn.getresponse() as resp:
             if resp.status != 200:
                 return False
-            doc = json.loads(resp.read().decode("utf-8"))
-            return isinstance(doc, dict) and doc.get("ok") is True and "version" in doc
-    except (OSError, urllib.error.URLError, ValueError):
+            payload = resp.read(4097)
+            if len(payload) > 4096:
+                return False
+            doc = json.loads(payload.decode("utf-8"))
+            return (
+                isinstance(doc, dict)
+                and doc.get("ok") is True
+                and doc.get("app") == "ai-team-hub"
+                and doc.get("version") == __version__
+            )
+    except (OSError, http.client.HTTPException, ValueError):
         return False
+    finally:
+        conn.close()
 
 
 def _detect_running_port(preferred_port: int, *, host: str = "127.0.0.1") -> int | None:
     st_path = _state_file()
-    if st_path.is_file():
-        try:
-            st = json.loads(st_path.read_text(encoding="utf-8"))
-            saved_port = int(st.get("port") or 0)
-            if saved_port and is_hub_server_alive(saved_port, host=host):
-                return saved_port
-        except (OSError, ValueError, TypeError):
-            pass
-    if preferred_port > 0 and is_hub_server_alive(preferred_port, host=host):
-        return preferred_port
+    try:
+        st = json.loads(st_path.read_text(encoding="utf-8"))
+        saved_port = int(st.get("port") or 0) if isinstance(st, dict) else 0
+    except (OSError, ValueError, TypeError, OverflowError):
+        saved_port = 0  # Discovery is still possible if the previous launch left no usable port.
+    for port in dict.fromkeys((saved_port, preferred_port)):
+        if port > 0 and is_hub_server_alive(port, host=host):
+            return port
     return None
 
 
@@ -265,11 +273,18 @@ def install_windows_desktop_shortcut(
 
     cur_py = Path(sys.executable)
     pythonw = cur_py.with_name("pythonw.exe")
-    target_exe = pythonw if pythonw.is_file() else cur_py
+    frozen = core.is_frozen()
+    target_exe = pythonw if not frozen and pythonw.is_file() else cur_py
 
     repo_root = Path(__file__).resolve().parents[1]
     cli_shim = repo_root / "cli.py"
-    if cli_shim.is_file():
+    if frozen:
+        # The one-file bundle unpacks into a temporary directory removed at exit.
+        core.HUB_DATA_ROOT.mkdir(parents=True, exist_ok=True)
+        ico = Path(shutil.copyfile(ico, core.HUB_DATA_ROOT / "app_icon.ico"))
+        args_str = f"serve --app --port {int(port)}"
+        workdir = str(target_exe.parent)
+    elif cli_shim.is_file():
         args_str = f'-B "{cli_shim}" serve --app --port {int(port)}'
         workdir = str(repo_root)
     else:
@@ -303,7 +318,7 @@ def install_windows_desktop_shortcut(
         "arguments": args_str,
         "workdir": workdir,
         "icon": f"{ico},0",
-        "description": "AI Team Hub · Cross-Project Multi-Agent Cockpit",
+        "description": f"AI Team Hub v{__version__} · Cross-Project Multi-Agent Cockpit",
     }
     ps_script = (
         "$ErrorActionPreference='Stop'; "
