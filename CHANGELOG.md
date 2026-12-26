@@ -2,6 +2,13 @@
 
 All notable changes to **AI Team Hub (Team OS)** are documented in this file.
 
+## [2.6.0] - 2026-12-26
+
+- Added ordered fallback models per role, with project defaults and optional machine-local overrides.
+- Added T3 catalog validation, project-wide provider cooldowns, quota checks, and separate receipts for configured and executed models.
+- Added an opt-in background observer for failed or interrupted runs. The director receives a deduplicated inbox notice and can reconcile uncertain work before retrying.
+- Updated the role editor, channel status panel and Team OS protocol. The desktop launcher checks the running cockpit version before reusing a port.
+
 ## [2.3.0] - 2026-12-24
 
 ### Changed

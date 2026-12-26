@@ -73,6 +73,31 @@ ai-team-hub demo --serve
 
 ---
 
+## Per-role model selection
+
+Open **Overview & Roles → Edit** to select a provider instance, model and reasoning effort for the primary and each ordered fallback. Drag a row or use the arrow buttons to change priority. The existing `model_binding` remains the primary. Older roles have an empty `model_fallbacks` list. Saving a preference leaves current threads and scheduled jobs alone.
+
+Use the catalog-only command in the editor to have your T3 director sync the target project's provider capabilities. Refresh the cockpit and reopen the editor. The local snapshot expires after 15 minutes. A catalog entry does not guarantee capacity or quota.
+
+```bash
+ai-team-hub models sync --project . --file capabilities.json
+ai-team-hub models plan --project . --role tech-director
+```
+
+The file contains a T3 `providers` array. Refresh the local catalog before dispatch. It expires after 15 minutes. If a truncated catalog omits a candidate, look it up and merge the results before syncing again. The second command previews a selection without creating a thread.
+
+For an existing role, choose local storage in the editor or run `ai-team-hub models local --project . --file roles.json`. Map role IDs to objects containing `model_binding` and `model_fallbacks`. Use `{"tech-director": null}` to restore the project default. The override lives in `~/.ai-team-hub/runtime/<project_key>/local_models.json`. Unchecking local storage and saving publishes the displayed chain to the project file. Other edits such as role duties still go to the project.
+
+For queued actions, the director uses `team_handoff` to get a plan, applies it in T3 and returns a verified `team_heartbeat`. After dispatch, only a confirmed rejection before execution can advance the chain. Ambiguous delivery or interrupted work pauses for reconciliation. See the [director protocol](ai_team_hub/skills/team-os/SKILL.md#t3-岗位模型与故障处理).
+
+After an upgrade, an existing MCP connection may still expose the old tool schema. Reconnect Hub or use the cockpit's sync instructions to open a fresh `ai-team-hub mcp` connection without interrupting active roles.
+
+### Optional background monitoring
+
+With T3 running and its CLI on PATH, run `ai-team-hub models watch --project . --start`. Use `--status`, `--once` or `--stop` to inspect, scan once or disable it. The desktop app resumes enabled projects when it starts. Every minute the observer checks the latest run of each active, non-automation role and reads cached usage limits. It sends one Hub inbox notice per observed failed or interrupted run to the director. A later run between polls can hide an earlier failure. It never wakes threads, replays work or refreshes the model catalog.
+
+Roles in a project share provider cooldowns. Model lookup failures affect only that model on that instance. Only unambiguous, unexpired quota windows checked within 15 minutes are imported. A low balance (10% or less) warns, zero skips the candidate, and missing evidence stays unknown. Keep credentials and conversation content out of all inputs.
+
 ## Architecture Overview
 
 ```mermaid

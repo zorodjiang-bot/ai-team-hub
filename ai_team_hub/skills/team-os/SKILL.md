@@ -65,10 +65,26 @@ ai-team-hub worktrees --project .
 
 ### 换班 5 步流水线（`G(n) → G(n+1)`）
 1. 将最新真相压入 `.ai-team/roles/<role_id>.md`（≤200 行，绝不搬运废弃试错）；
-2. 按 `team.json` 拉起 `[岗位] 核心模块 · G(n+1)`（只喂身份 + 读 `team.json` + 读交接档案 + 查 `team_tasks(action:"ready")`）；
-3. 调 `team_heartbeat(archive_previous=true)` 更新共享状态；
+2. 按下方选模流程拉起 `[岗位] 核心模块 · G(n+1)`。首轮只读身份、编制、交接档案和就绪任务，由总监确认前不要自行登记或执行任务；
+3. 总监核对接岗回执，再调 `team_heartbeat` 绑定动作和新线程，确认旧代进入历史；
 4. 仅当有未结跨组协查时同步必要队友；
 5. 贴出新一代链接并将旧代 `archive` 折叠隐藏（绝不删除）。
+
+### T3 岗位模型与故障处理
+
+先读 `team_status` 的有效岗位配置、本机覆盖、渠道健康和监听状态。本机主备优先于仓库，禁止把本机覆盖抄回项目编制或共享模板。各岗共享本项目内的实例冷却。额度低只警示，未知不推定为零。
+
+本机按项目选择启用 `ai-team-hub models watch --project . --start`，可用 `--status` 检查，`--stop` 停用。监听只检查最近一轮并同步可归属的用量，不刷新模型目录。总监检查 Hub 收件箱的 `kind=model` 通知，按轮次核实最新状态。通知本身不能作为执行前拒绝的证据，禁止据此重放。
+
+总监处理已授权的上岗、换班或恢复时使用。普通转发、新增或编辑模型配置不会使现役会话自动换模型。自动值班岗沿用定时任务设置。Hub 保存策略并返回选择，发起 T3 操作的仍是总监。
+
+升级前已连接的 MCP 进程可能没有新字段。先核对工具清单。若缺少选模动作、回执字段或状态中的 `model_scope`，在同一环境用 `ai-team-hub mcp` 建立新的标准输入输出连接。按 MCP 协议初始化，用 `tools/list` 核验，再用 `tools/call` 调用同名工具并显式传入目标项目 `project`。重新读取状态，再核对待办。若仍缺能力或上次投递结果不明，停止并说明，不重放已发出的请求，不重启现役岗位。
+
+1. **同步目录**。在目标环境读取 `orchestrator_capabilities` 的 `providers`，保留实例 ID、启用条件、模型、推理选项、`omittedModels`，不传凭据。若有截断且缺候选，按模型名补查，将搜索结果与原目录合并。用 `team_handoff(action="sync_models", providers=...)` 整体替换本机项目缓存。目录有效 15 分钟。用户只要求同步目录时到此为止。
+2. **领取动作**。查 `team_status.pending_actions`，同岗复用原动作。已授权但没有动作时，用 `team_handoff(action="queue_action", action_type="launch_role" 或 "handoff_role", role_id=...)` 入队。调用 `team_handoff(action="model_plan", role_id=..., action_id=...)`。省略动作 ID 仅供预览。仅处理返回 `ready` 的候选，禁止从历史快照自行挑选或静默改用客户端默认模型。
+3. **执行**。当 `operation=launch`，把返回的 `modelSelection` 和 `clientRequestId` 原样交给 `t3_thread_launch`，保持岗位工作树与权限。先核查请求是否已创建线程，重复读取计划不会分配新编号。若已有线程或运行，先核对其结果。不可因等待超时再开一个。若 `operation=configure`，先用 `t3_thread_read` 核对故障仍是该线程最新一轮、没有后续执行、没有等待用户的操作且线程空闲，再对返回的 `target_thread_id` 使用 `t3_thread_configure(modelSelection=...)`，读回确认。旧上下文无法保留时停止，禁止强制重启、清空上下文或重发业务请求。
+4. **回报失败**。待办的失败用 `team_handoff(action="model_failure", role_id=..., action_id=..., attempt_id=..., failure=...)`。现役线程首次报告故障则改传 `thread_id, run_id, failed_model`，对应最近故障轮次与已核实的现役绑定。仅在确定尚未执行、无工具副作用且失败属于 `rate_limit / quota / unavailable / model_not_found` 时传布尔值 `confirmed_not_started=true`，可传服务商指定的 `retry_after` 秒数。若返回下一个 `ready`，按上一步继续。超时、用户取消、任务失败、中断、未知状态分别传 `timeout / cancelled / task_failed / interrupted / unknown`。遇到 `blocked / exhausted` 停止，保留旧岗，按恢复记录核查工作树、检查点和已完成操作。禁止盲目重放。
+5. **确认**。依据 T3 实际回执核对实例、模型、推理选项及目标线程。用 `team_heartbeat(role_id=..., thread_id=..., thread_link=..., action_id=..., attempt_id=..., active_model={provider,model,effort})` 完成待办。仅在 `recentRuns.executedModel` 有值且属于当前模型时原样附上 `executed_model`。配置读回和实际执行是两种证据，不能用计划填充实跑字段。更换线程时自动递增代次，原线程恢复保持代次。已有岗位补录模型只回报同一线程的已核实信息，不携带动作编号。
 
 ---
 
