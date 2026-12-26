@@ -1,38 +1,16 @@
 """Browser checks for the role editor. Optional: Playwright and Chromium or Chrome."""
 
-import shutil
-import unittest
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from ai_team_hub import core
+from desktop_browser import DesktopBrowserCase, UI
 
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:
-    sync_playwright = None
-
-
-UI = Path(__file__).resolve().parents[1] / "ai_team_hub" / "ui"
 SMALL = {"provider": "account-1", "model": "small", "effort": "medium"}
 LARGE = {"provider": "account-2", "model": "large", "effort": "default"}
 CUSTOM = {"provider": "remote", "model": "org/custom-v2", "effort": "extended"}
 
 
-@unittest.skipUnless(sync_playwright, "Optional browser checks require Playwright")
-class ModelEditorTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        pw = sync_playwright().start()
-        cls.addClassCleanup(pw.stop)
-        paths = [pw.chromium.executable_path, shutil.which("google-chrome"), shutil.which("chromium"),
-                 "C:/Program Files/Google/Chrome/Application/chrome.exe"]
-        binary = next((path for path in paths if path and Path(path).is_file()), None)
-        if not binary:
-            raise unittest.SkipTest("Browser checks require Chromium or Chrome")
-        cls.browser = pw.chromium.launch(executable_path=binary)
-        cls.addClassCleanup(cls.browser.close)
-
+class ModelEditorTest(DesktopBrowserCase):
     def setUp(self):
         self.page = self.browser.new_page()
         self.addCleanup(self.page.close)

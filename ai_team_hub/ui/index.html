@@ -11,404 +11,304 @@
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
-  <div class="sidebar-scrim" id="sidebarScrim"></div>
-
   <div class="app-shell">
-    <!-- Persistent Left Sidebar -->
-    <aside class="sidebar" id="sidebar">
-      <div class="brand">
-        <div class="brand-left">
-          <span class="brand-mark"><img src="/app-icon.png" alt="TH" class="brand-mark-img" /></span>
-          <span class="brand-name">AI Team Hub</span>
+    <header class="masthead">
+      <div class="topbar">
+        <div class="brand">
+          <svg width="26" height="28" viewBox="0 0 30 32" fill="currentColor" aria-hidden="true">
+            <path d="M15 1 28 8.5v6L15 7 9.8 10l-5.2-3zM2 9.5l5.2 3v6l13 7.5-5.2 3L2 21.5zM28 17.5v4L23 24l-5.2-3 5-2.8v-3.7z"/>
+            <path d="m15 10.7 5 2.9v5.8l-5 2.9-5-2.9v-5.8z" opacity=".55"/>
+          </svg>
+          <span>AI Team Hub</span>
         </div>
-        <span class="brand-ver" id="brandVer">v2.3</span>
-      </div>
-
-      <div class="sidebar-project">
-        <div class="sidebar-label">当前项目</div>
-        <select id="projectSelect" aria-label="选择项目"></select>
-        <button class="btn btn-secondary btn-sm" id="btnNewProject" style="width:100%">+ 接入 / 新建项目</button>
-      </div>
-
-      <div class="nav-group">
-        <div class="sidebar-label">核心工作台</div>
-        <button class="nav-item active" data-tab="roles">
-          <span class="nav-item-main"><span class="nav-dot"></span>总览与岗位</span>
-          <span class="badge badge-muted" id="navRoleCount">0</span>
-        </button>
-        <button class="nav-item" data-tab="tasks">
-          <span class="nav-item-main"><span class="nav-dot"></span>任务 DAG 与契约</span>
-          <span class="badge badge-primary hidden" id="readyTaskBadge">0</span>
-        </button>
-        <button class="nav-item" data-tab="sync">
-          <span class="nav-item-main"><span class="nav-dot"></span>跨同事协同</span>
-          <span class="badge badge-amber hidden" id="peerAlertBadge">0</span>
-        </button>
-      </div>
-
-      <div class="nav-group">
-        <div class="sidebar-label">配置与运维</div>
-        <button class="nav-item" data-tab="triage">
-          <span class="nav-item-main"><span class="nav-dot"></span>前台分诊与模板</span>
-        </button>
-        <button class="nav-item" data-tab="ops">
-          <span class="nav-item-main"><span class="nav-dot"></span>动态、信箱与接入</span>
-          <span class="badge badge-amber hidden" id="unreadInboxBadge">0</span>
-        </button>
-      </div>
-
-      <div class="sidebar-footer">
-        <button class="btn btn-ghost btn-sm" id="btnCopySyncCmd" title="复制口令发给置顶总监执行待办队列" style="width:100%;justify-content:space-between">
-          <span>复制总监同步口令</span>
-          <span class="badge badge-amber hidden" id="pendingBadge">0</span>
-        </button>
-        <div class="sidebar-footer-row">
-          <button class="btn btn-ghost btn-sm" id="btnSyncAgents" title="把全局铁律与共享 Skill 一键同步到各端">四端同步</button>
-          <button class="btn btn-ghost btn-sm" id="btnTheme" title="切换深浅色">深 / 浅</button>
+        <select id="projectSelect" aria-label="切换项目"></select>
+        <nav class="hub-nav" aria-label="工作区">
+          <button class="nav-item active" data-tab="roles">岗位</button>
+          <button class="nav-item" data-tab="tasks">任务<span class="nav-count hidden" id="readyTaskBadge"></span></button>
+          <button class="nav-item" data-tab="models">模型<span class="nav-count hidden" id="modelAlertBadge"></span></button>
+          <button class="nav-item" data-tab="sync">协同<span class="nav-count hidden" id="peerAlertBadge"></span></button>
+          <button class="nav-item" data-tab="ops">信箱<span class="nav-count hidden" id="unreadInboxBadge"></span></button>
+          <button class="nav-item" data-tab="triage">分诊</button>
+        </nav>
+        <div class="top-tools">
+          <button class="btn btn-ghost btn-sm" id="btnCopySyncCmd" title="复制口令交给总监处理待办">复制同步口令<span class="nav-count hidden" id="pendingBadge"></span></button>
+          <button class="btn btn-icon" id="btnRefresh" aria-label="刷新数据" title="刷新数据">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1.1 6M20 4v6h-6"/></svg>
+          </button>
+          <button class="btn btn-icon" id="btnTheme" aria-label="切换明暗主题" title="切换明暗主题">
+            <svg viewBox="0 0 24 24" aria-hidden="true" class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true" class="moon"><path d="M19.8 15.8A8.6 8.6 0 0 1 8.2 4.2 8.7 8.7 0 1 0 19.8 15.8z"/></svg>
+          </button>
+          <details id="hubMenu">
+            <summary aria-label="项目与工具" title="项目与工具">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="3.5" d="M5 12h.01M12 12h.01M19 12h.01"/></svg>
+            </summary>
+            <div class="tool-menu">
+              <button class="btn btn-ghost" id="btnNewProject">接入或新建项目</button>
+              <button class="btn btn-ghost" id="btnSyncAgents">同步本机规则与技能</button>
+              <div class="muted">AI Team Hub <span id="brandVer"></span></div>
+            </div>
+          </details>
         </div>
       </div>
-    </aside>
-
-    <!-- Main Workspace -->
+    </header>
     <div class="workspace">
-      <header class="topbar">
-        <div class="topbar-left">
-          <button class="btn btn-icon mobile-menu-btn" id="btnMobileMenu" aria-label="展开导航">☰</button>
-          <div class="page-crumb">
-            <h1 class="page-title" id="topbarTitle">总览与岗位</h1>
-            <span class="page-subtitle" id="topbarSubtitle">固定/流动岗位编制、四维上下文健康度与 Git Worktree 雷达</span>
-          </div>
-        </div>
-        <div class="topbar-right">
-          <button class="btn btn-ghost btn-sm" id="btnRefresh" title="刷新最新状态与 Git Worktree 雷达">刷新数据</button>
-        </div>
-      </header>
-
-      <main class="main-content">
-        <!-- View 1: Overview, Roles & Worktree Radar -->
+      <div class="empty hidden" id="emptyProject" role="status">
+        <h2>接入你的第一个项目</h2>
+        <p>选择一个项目目录，建立团队或打开演示项目。</p>
+        <button class="btn btn-primary" id="btnFirstProject">接入项目</button>
+      </div>
+      <main class="main-content" id="mainContent">
+        <h1 id="topbarTitle" class="sr-only">岗位</h1>
+        <!-- Roster and selected role -->
         <section class="tab-panel active" id="panel-roles">
-          <section class="kpi-strip" id="kpiStrip"></section>
-          <section id="modelHealth" class="card model-health hidden" aria-label="模型渠道与监听"></section>
-
-          <div class="section-head">
-            <div>
-              <h2>固定岗位 <span class="muted nums" id="permCount"></span></h2>
-              <p class="sub">总监置顶统筹，可为重点岗位点亮「★ 特别关注」置顶盯盘；按四维健康度触发无损代际换班。</p>
-            </div>
-            <div class="section-actions">
-              <button class="btn btn-primary btn-sm" id="btnAddPermanent">+ 新增固定岗位</button>
-              <button class="btn btn-secondary btn-sm" id="btnAddEphemeral">+ 新增流动岗位</button>
-            </div>
-          </div>
-          <div class="filter-bar" id="roleFilterBar"></div>
-          <div class="role-grid" id="permanentGrid"></div>
-
-          <div class="section-head mt-xl">
-            <div>
-              <h2>流动岗位 <span class="muted nums" id="ephCount"></span></h2>
-              <p class="sub">按专题或阶段临时拉起，交付完成后一键归档退场，不长期占常驻位。</p>
-            </div>
-          </div>
-          <div class="role-grid" id="ephemeralGrid"></div>
-
-          <section id="automationSection" class="hidden">
-            <div class="section-head mt-xl">
-              <div>
-                <h2>自动值班岗</h2>
-                <p class="sub">这里只编辑岗位编制。保存模型不会修改 T3 定时任务。</p>
+          <div class="roster-layout" id="permanentGrid">
+            <div class="roster-main">
+              <div class="roster-bar">
+                <div id="roleFilterBar" aria-label="岗位筛选"></div>
+                <div class="section-actions">
+                  <button class="btn btn-secondary btn-sm" id="btnAddPermanent">+ 新增岗位</button>
+                  <button class="btn btn-ghost btn-sm" id="btnAddEphemeral">+ 流动岗</button>
+                </div>
               </div>
+              <div id="roleList" aria-label="岗位名册"></div>
+              <section id="dependencies" aria-label="任务依赖"></section>
             </div>
-            <div class="role-grid" id="automationGrid"></div>
-          </section>
-
-          <div class="card mt-xl">
-            <div class="card-head-row">
-              <div>
-                <h3>Git Worktree 实时雷达</h3>
-                <p class="sub" id="wtSummaryLine">只读扫描当前仓库全部工作树、脏文件数及与主线偏移量。</p>
-              </div>
-            </div>
+            <aside id="roleInspector" aria-label="岗位详情"></aside>
+          </div>
+          <section id="modelHealth" class="model-health hidden" aria-label="渠道异常"></section>
+          <details class="radar">
+            <summary>工作树<span id="wtSummaryLine"></span></summary>
             <div id="worktreeList" class="wt-table-wrap"></div>
-          </div>
-
-          <div class="card mt-xl">
-            <div class="card-head-row">
-              <div>
-                <h3>自动定时作业雷达 (Scheduled Jobs)</h3>
-                <p class="sub" id="schedSummaryLine">只读纳管本项目的 T3 定时作业：固定复用线程（freshSession 零膨胀）、豁免前台分诊、关联归口负责岗位。</p>
-              </div>
-            </div>
+          </details>
+          <details class="radar">
+            <summary>定时作业<span id="schedSummaryLine"></span></summary>
             <div id="scheduleList" class="wt-table-wrap"></div>
-          </div>
+          </details>
         </section>
 
-        <!-- View 2: Task DAG & Shared Contracts -->
+        <section class="tab-panel" id="panel-models">
+          <div class="section-head">
+            <div>
+              <h2>模型分配</h2>
+              <p class="sub" id="catalogStatus"></p>
+            </div>
+            <button id="btnCatalog" class="btn btn-secondary btn-sm">复制目录同步口令</button>
+          </div>
+          <div id="modelMatrix" class="wt-table-wrap"></div>
+          <section id="channelBoard" class="model-health" aria-label="模型渠道与监听"></section>
+        </section>
+
+        <!-- Task DAG & Shared Contracts -->
         <section class="tab-panel" id="panel-tasks">
           <div class="section-head">
-            <div>
-              <h2>跨岗位任务依赖图 (DAG)</h2>
-              <p class="sub">上游完工自动解锁下游任务并投递信箱；默认按状态分组紧凑展示，点任意任务看完整详情与证据。</p>
-            </div>
+            <h2>任务与契约</h2>
             <div class="section-actions">
-              <div class="view-switch" id="taskViewSwitch" role="group" aria-label="视图切换">
-                <button type="button" class="view-switch-btn active" data-tview="list">分组列表</button>
-                <button type="button" class="view-switch-btn" data-tview="board">精简看板</button>
+              <div class="view-switch" id="taskViewSwitch" role="group" aria-label="任务视图">
+                <button type="button" class="view-switch-btn active" data-tview="list">列表</button>
+                <button type="button" class="view-switch-btn" data-tview="board">看板</button>
               </div>
-              <button class="btn btn-primary btn-sm" id="btnAddTask">+ 新建依赖任务</button>
+              <button class="btn btn-primary btn-sm" id="btnAddTask">新建任务</button>
             </div>
           </div>
-
           <div class="toolbar-row">
-            <div class="filter-pills" id="taskStatusPills"></div>
+            <div id="taskStatusPills" role="group" aria-label="按任务状态筛选"></div>
             <div class="toolbar-right-controls">
-              <input type="text" id="taskSearchInput" class="compact-input" placeholder="搜索任务 ID / 标题 / 内容..." />
-              <select id="taskRoleFilter" class="compact-select" aria-label="按岗位筛选"></select>
+              <input type="text" role="searchbox" autocomplete="off" id="taskSearchInput" aria-label="搜索任务" placeholder="搜索编号、任务或证据" />
+              <select id="taskRoleFilter" aria-label="按岗位筛选"></select>
             </div>
           </div>
-
           <div id="dagBoard"></div>
-
-          <div class="card mt-xl">
-            <div class="card-head-row">
-              <div>
-                <h3>跨岗位 / 跨同事接口契约 (Contracts)</h3>
-                <p class="sub">固化关键 API、数据表结构与口径约定，随团队同步共享，防止上下游割裂。</p>
-              </div>
-              <button class="btn btn-secondary btn-sm" id="btnAddContract">+ 发布接口契约</button>
+          <section class="contract-section">
+            <div class="section-head">
+              <h3>接口契约 <span id="contractTotal"></span></h3>
+              <button class="btn btn-secondary btn-sm" id="btnAddContract">发布契约</button>
             </div>
-            <div id="contractsList" class="contract-grid"></div>
-          </div>
+            <div id="contractsList"></div>
+          </section>
         </section>
 
-        <!-- View 3: Dedicated Multi-Developer Sync, Director Digest & Tickets -->
+        <!-- Dedicated Multi-Developer Sync, Director Digest & Tickets -->
         <section class="tab-panel" id="panel-sync">
-          <div class="card">
-            <div class="card-head-row">
-              <div>
-                <h3>我的对外名片与同步通道（每人独占 Ref · 零污染 main）</h3>
-                <p class="sub" id="syncStatusLine">每人只推自己的隐藏通道 <code>refs/ai-team/peers/&lt;slug&gt;</code>，不碰 <code>main</code> 或 <code>feature</code> 分支，数学上 0 推送冲突。</p>
-              </div>
-              <div class="section-actions">
-                <button class="btn btn-secondary btn-sm" id="btnGitPull">拉取全队 (Pull)</button>
-                <button class="btn btn-primary btn-sm" id="btnGitPush">推送我的通道 (Push)</button>
-                <button class="btn btn-ghost btn-sm" id="btnGitSnapshot">本地快照</button>
-              </div>
-            </div>
-
-            <div id="collisionBanner" class="alert-banner hidden"></div>
-
-            <div class="form-grid-3 mt-sm">
-              <label class="field">
-                <span>我的对外称呼（同事见此名）</span>
-                <input type="text" id="profOwnerName" placeholder="例如 张三" />
-              </label>
-              <label class="field">
-                <span>专属同步标识 (peer_slug)</span>
-                <input type="text" id="profPeerSlug" placeholder="例如 zhangsan" />
-              </label>
-              <label class="field">
-                <span>对外 AI 总监代理（同事提问自动路由到此岗）</span>
-                <select id="profDirectorRole"></select>
-              </label>
-            </div>
-
-            <div class="card-footer card-footer-left mt-sm" style="justify-content:space-between">
-              <label class="check-field">
-                <input type="checkbox" id="profAutoFetch" checked />
-                <span>SessionStart 后台静默拉取队友状态（亚 50ms 不卡启动，默认不自动推送）</span>
-              </label>
-              <div class="section-actions">
-                <button class="btn btn-secondary btn-sm" id="btnSavePeerProfile">保存对外名片</button>
-              </div>
-            </div>
-
-            <div class="inline-peer mt-md" style="padding-top:12px;border-top:1px solid var(--border-subtle)">
-              <input type="text" id="peerUrlInput" placeholder="无 Git 远端时可输入局域网同事驾驶舱地址，例如 http://192.168.1.25:8765" />
-              <button class="btn btn-secondary btn-sm" id="btnSyncPeer">局域网双向互同步</button>
+          <div class="section-head">
+            <h2>协同</h2>
+            <div class="section-actions">
+              <button class="btn btn-ghost btn-sm" id="btnGitSnapshot">本地快照</button>
+              <button class="btn btn-secondary btn-sm" id="btnGitPull">拉取全队</button>
+              <button class="btn btn-secondary btn-sm" id="btnGitPush">推送我的通道</button>
             </div>
           </div>
-
-          <div class="grid-2 mt-lg">
-            <div class="stack-col">
-              <div class="card">
-                <div class="card-head-row">
-                  <div>
-                    <h3>同事通讯录与总监增量简报 (Director Digest)</h3>
-                    <p class="sub">无需记住对方内部岗位名，按同事称呼即可秒查“相对上次干了啥”与已跟踪文件撞车预警。</p>
-                  </div>
-                  <button class="btn btn-secondary btn-sm" id="btnCheckDigest">对比全部增量</button>
-                </div>
-                <div id="digestDiffBox" class="sim-result hidden"></div>
-                <div id="peersList" class="stack-list"></div>
+          <div id="collisionBanner" class="hidden" role="status"></div>
+          <details class="sync-settings">
+            <summary>
+              <span id="syncStatusLine"></span>
+              <span class="sync-disclosure">名片与同步设置</span>
+            </summary>
+            <div class="sync-profile">
+              <div class="form-grid-3">
+                <label class="field">
+                  <span>我的称呼</span>
+                  <input type="text" id="profOwnerName" placeholder="同事会看到这个名字" />
+                </label>
+                <label class="field">
+                  <span>通道标识</span>
+                  <input type="text" id="profPeerSlug" placeholder="例如 zhangsan" />
+                </label>
+                <label class="field">
+                  <span>接收同事提问的岗位</span>
+                  <select id="profDirectorRole"></select>
+                </label>
+              </div>
+              <div class="sync-profile-actions">
+                <label class="check-field">
+                  <input type="checkbox" id="profAutoFetch" checked />
+                  <span>会话启动时自动拉取同事进展</span>
+                </label>
+                <button class="btn btn-secondary btn-sm" id="btnSavePeerProfile">保存名片</button>
+              </div>
+              <div class="sync-profile-actions">
+                <input type="text" id="peerUrlInput" aria-label="同事的局域网地址" placeholder="同事的驾驶舱地址，例如 http://192.168.1.25:8765" />
+                <button class="btn btn-secondary btn-sm" id="btnSyncPeer">局域网双向同步</button>
               </div>
             </div>
-
-            <div class="stack-col">
-              <div class="card">
-                <div class="card-head-row">
-                  <div>
-                    <h3>跨同事总监问答工单 (Tickets)</h3>
-                    <p class="sub">L2 最多 2 轮自动升级人类拍板；外部同事文本默认标记为只读防注入数据。</p>
-                  </div>
-                  <button class="btn btn-secondary btn-sm" id="btnOpenPeerAsk">+ 向同事总监提问</button>
-                </div>
-                <div id="peerTicketsList" class="stack-list"></div>
+          </details>
+          <div class="sync-workspace">
+            <section>
+              <div class="section-head">
+                <h3>同事进展 <span id="peerTotal"></span></h3>
+                <button class="btn btn-secondary btn-sm" id="btnCheckDigest">查看全部变化</button>
               </div>
-            </div>
+              <div id="digestDiffBox" class="hidden" aria-live="polite"></div>
+              <div id="peersList"></div>
+            </section>
+            <section>
+              <div class="section-head">
+                <h3>未结工单 <span id="ticketTotal"></span></h3>
+                <button class="btn btn-primary btn-sm" id="btnOpenPeerAsk">向同事提问</button>
+              </div>
+              <div id="peerTicketsList"></div>
+            </section>
           </div>
         </section>
 
-        <!-- View 4: Front-Desk Triage & Portable Templates -->
+        <!-- Front-Desk Triage & Portable Templates -->
         <section class="tab-panel" id="panel-triage">
-          <div class="grid-2">
-            <div class="card">
-              <h3>前台分诊模式与协作护栏</h3>
-              <p class="sub">任意新建对话处于已接入项目时，按以下规则识别需求并路由给负责人。</p>
-              <div class="mode-cards" id="triageModeCards">
+          <div class="routing-layout">
+            <div id="routingRules">
+              <h2>新对话如何分派</h2>
+              <div id="triageModeCards" role="radiogroup" aria-label="转发方式">
                 <label class="mode-card" data-mode="auto_forward">
                   <input type="radio" name="triageMode" value="auto_forward" />
-                  <div>
-                    <strong>A 模式 · 自动转发（推荐）</strong>
-                    <p>命中负责人或跨模块需求时直接转派并贴直达链接，自动归档空壳前台对话。</p>
-                  </div>
+                  <span><strong>自动转发</strong><span>匹配到岗位后直接转发，并返回对话链接。</span></span>
                 </label>
                 <label class="mode-card" data-mode="confirm_before_forward">
                   <input type="radio" name="triageMode" value="confirm_before_forward" />
-                  <div>
-                    <strong>B 模式 · 先确认再转发</strong>
-                    <p>先告知归属哪个岗位，等你回复确认后再执行转发。</p>
-                  </div>
+                  <span><strong>先确认再转发</strong><span>先告知建议接手的岗位，获得确认后再转发。</span></span>
                 </label>
               </div>
-
-              <div class="form-grid mt-md">
+              <label class="check-field">
+                <input type="checkbox" id="archiveTriageThread" checked />
+                <span>自动转发后归档前台对话</span>
+              </label>
+              <div class="routing-fields">
                 <label class="field">
-                  <span>跨模块兜底岗位</span>
+                  <span>多个岗位同时匹配时交给</span>
                   <select id="fallbackRoleSelect"></select>
                 </label>
                 <label class="field">
-                  <span>L2 跨岗位/跨同事最多来回轮数</span>
-                  <input type="number" id="l2MaxRounds" min="1" max="5" value="2" />
-                </label>
-                <label class="field full">
-                  <span>逃生口令（逗号分隔，说出即原地回复不转派）</span>
-                  <input type="text" id="escapePhrases" placeholder="别转, 原地聊, 就在这聊" />
-                </label>
-                <label class="check-field full">
-                  <input type="checkbox" id="archiveTriageThread" checked />
-                  <span>A 模式转发后自动归档（archive）临时前台对话</span>
-                </label>
-                <label class="check-field full">
-                  <input type="checkbox" id="l3Approval" checked />
-                  <span>L3 变更生产操作（合入 main / 推远端 / 改定时）必须经验收门禁与人工授权</span>
+                  <span>原地回复口令（逗号分隔）</span>
+                  <input type="text" id="escapePhrases" placeholder="别转，原地聊，就在这聊" />
                 </label>
               </div>
-              <div class="card-footer">
-                <button class="btn btn-primary btn-sm" id="btnSaveRules">保存协作规则</button>
+              <h3>协作权限</h3>
+              <label class="routing-limit">
+                <span>跨岗位和同事协查的往返上限（L2）</span>
+                <span><input type="number" id="l2MaxRounds" min="1" max="5" value="2" required /> 轮</span>
+              </label>
+              <label class="check-field">
+                <input type="checkbox" id="l3Approval" checked />
+                <span>合入主分支、推送远端和修改定时任务前需验收并获得人工授权（L3）</span>
+              </label>
+              <div class="routing-actions">
+                <button class="btn btn-primary" id="btnSaveRules">保存规则</button>
+                <span id="triageDirty" class="hidden" role="status">有未保存的修改</span>
               </div>
             </div>
-
-            <div class="stack-col">
-              <div class="card">
-                <h3>实时分诊模拟器</h3>
-                <p class="sub">输入一句平时会发的语音或需求，当场验证新对话会把它派给谁。</p>
-                <textarea id="simInput" rows="3" class="mt-sm" placeholder="例如：把结账页防重复扣款接口补齐单测 / 别转，我随便问个概念"></textarea>
-                <div class="card-footer">
-                  <button class="btn btn-secondary btn-sm" id="btnSimulate">测试分诊路由</button>
-                </div>
-                <div id="simResult" class="sim-result hidden"></div>
+            <aside class="routing-preview">
+              <h2><label for="simInput">试一条需求</label></h2>
+              <p>按已保存的分诊规则预览，不会转发消息。</p>
+              <textarea id="simInput" rows="4" placeholder="例如，帮我检查刚提交的接口测试"></textarea>
+              <div class="routing-actions">
+                <button class="btn btn-secondary" id="btnSimulate">查看分派结果</button>
               </div>
-
-              <div class="card">
-                <h3>便携团队模板（导出 / 导入）</h3>
-                <p class="sub">导出纯静态岗位蓝图 JSON（自动剥离本机路径与运行态），同事导入任意项目即可复用同款编制。</p>
-                <div class="card-footer card-footer-left">
-                  <button class="btn btn-secondary btn-sm" id="btnExportTpl">下载模板 JSON</button>
-                  <button class="btn btn-ghost btn-sm" id="btnOpenImportTpl">导入模板 JSON</button>
-                </div>
+              <div id="simResult" class="hidden" role="status"></div>
+              <h3>团队模板</h3>
+              <p>导出岗位和协作规则，供其他项目复用。本机模型覆盖和对话记录保留在当前设备。</p>
+              <div class="routing-actions">
+                <button class="btn btn-secondary" id="btnExportTpl">导出 JSON</button>
+                <button class="btn btn-ghost" id="btnOpenImportTpl">导入模板</button>
               </div>
-            </div>
+            </aside>
           </div>
         </section>
 
-        <!-- View 5: Activity, Inbox & Full-Width MCP/Hooks Setup Center -->
+        <!-- Activity, Inbox & Full-Width MCP/Hooks Setup Center -->
         <section class="tab-panel" id="panel-ops">
-          <div class="card pending-card" id="pendingCard">
-            <div class="card-head-row pending-head">
-              <div>
-                <h3>待执行队列（T3 线程动作）</h3>
-                <p class="sub">涉及拉起/换班/归档线程的动作汇总于此，发“同步团队变更”给总监即批量执行。</p>
-              </div>
-              <button class="btn btn-secondary btn-sm" id="btnCopySyncCmd2">复制口令</button>
-            </div>
-            <div id="pendingList" class="stack-list"></div>
-          </div>
-
-          <div class="ops-subtabs mt-lg" id="opsSubTabs" role="tablist">
-            <button type="button" class="ops-subtab active" data-opstab="inbox">
-              <span>跨岗位信箱</span>
-              <span class="badge badge-amber hidden" id="opsInboxBadge">0</span>
+          <div class="ops-subtabs" id="opsSubTabs" role="group" aria-label="消息与协作记录">
+            <button type="button" class="ops-subtab active" data-opstab="inbox" aria-controls="opsPaneInbox">
+              收件箱 <span class="hidden" id="opsInboxBadge"></span>
             </button>
-            <button type="button" class="ops-subtab" data-opstab="events">
-              <span>协作动态时间轴</span>
+            <button type="button" class="ops-subtab" data-opstab="queue" aria-controls="pendingCard">
+              待执行 <span class="hidden" id="opsPendingBadge"></span>
             </button>
-            <button type="button" class="ops-subtab" data-opstab="setup">
-              <span>MCP / Hooks 客户端接入</span>
-            </button>
+            <button type="button" class="ops-subtab" data-opstab="events" aria-controls="opsPaneEvents">协作动态</button>
+            <button type="button" class="ops-subtab" data-opstab="setup" aria-controls="opsPaneSetup">客户端接入</button>
           </div>
 
           <div class="ops-pane active" id="opsPaneInbox">
-            <div class="card inbox-shell">
-              <div class="inbox-toolbar">
-                <div class="inbox-toolbar-left">
-                  <div class="view-switch" id="inboxFilterTabs">
-                    <button type="button" class="view-switch-btn active" data-infilter="unread">未读</button>
-                    <button type="button" class="view-switch-btn" data-infilter="all">全部</button>
-                  </div>
-                  <select id="inboxRoleFilter" class="compact-select" aria-label="按收件岗位筛选"></select>
-                </div>
-                <div class="section-actions">
-                  <button class="btn btn-ghost btn-sm" id="btnAckAllInbox">全部标已读</button>
-                  <button class="btn btn-primary btn-sm" id="btnSendInbox">+ 投递信箱</button>
-                </div>
+            <div class="inbox-toolbar">
+              <div id="inboxFilterTabs" role="group" aria-label="阅读状态">
+                <button type="button" class="active" data-infilter="unread">未读</button>
+                <button type="button" data-infilter="all">全部</button>
               </div>
-              <div class="inbox-split">
-                <div id="inboxList" class="inbox-master"></div>
-                <div id="inboxDetailPane" class="inbox-reader"></div>
-              </div>
+              <select id="inboxRoleFilter" aria-label="按收件岗位筛选"></select>
+              <button class="btn btn-ghost" id="btnAckAllInbox" disabled>全部标为已读</button>
+              <button class="btn btn-primary" id="btnSendInbox">写消息</button>
             </div>
+            <div id="inboxStatus" role="status" class="hidden"></div>
+            <div class="inbox-split">
+              <div id="inboxList" class="inbox-master" role="group" aria-label="消息列表"></div>
+              <article id="inboxDetailPane" class="inbox-reader" aria-label="消息详情" tabindex="0"></article>
+            </div>
+          </div>
+
+          <div class="ops-pane" id="pendingCard">
+            <div class="ops-heading">
+              <p>把同步口令发给总监处理队列。确认操作已执行后再标记完成。</p>
+              <button class="btn btn-secondary" id="btnCopySyncCmd2">复制同步口令</button>
+            </div>
+            <div id="pendingList"></div>
           </div>
 
           <div class="ops-pane" id="opsPaneEvents">
-            <div class="card">
-              <div class="card-head-row">
-                <div>
-                  <h3>协作动态时间轴</h3>
-                  <p class="sub">记录前台分诊、任务流转、自动解锁、跨同事同步、压缩检查点与换班归档全流水。</p>
-                </div>
-              </div>
-              <div class="filter-pills mb-sm" id="eventKindTabs"></div>
-              <div id="eventsList" class="timeline-list"></div>
-            </div>
+            <div id="eventKindTabs" role="group" aria-label="筛选动态类型"></div>
+            <div id="eventsList" class="timeline-list"></div>
           </div>
 
           <div class="ops-pane" id="opsPaneSetup">
-            <div class="card">
-              <div class="card-head-row">
-                <div>
-                  <h3>MCP Server &amp; 防压缩失忆 Hooks 接入中心</h3>
-                  <p class="sub">支持 Claude Code / Codex / OpenCode / Cursor / T3 Code 原生直连 7 大低 Token 工具与防失忆钩子（长命令行自动内滚，绝不挤压排版）。</p>
-                </div>
-                <button class="btn btn-primary btn-sm" id="btnCopyConfig">复制当前片段</button>
-              </div>
-              <div class="seg-tabs" id="cfgTabs">
+            <div class="ops-heading">
+              <p>选择客户端，复制对应的 MCP 配置或上下文压缩钩子。</p>
+              <button class="btn btn-primary" id="btnCopyConfig">复制配置</button>
+            </div>
+            <div class="config-split">
+              <div id="cfgTabs" role="group" aria-label="客户端配置">
                 <button class="seg-btn active" data-cfg="claude_cli_cmd">Claude CLI</button>
                 <button class="seg-btn" data-cfg="claude_mcp_json">Claude / Cursor JSON</button>
                 <button class="seg-btn" data-cfg="codex_toml">Codex TOML</button>
                 <button class="seg-btn" data-cfg="opencode_json">OpenCode</button>
-                <button class="seg-btn" data-cfg="claude_hooks_json">防压缩失忆 Hooks</button>
+                <button class="seg-btn" data-cfg="claude_hooks_json">Claude Hooks</button>
               </div>
-              <pre class="code-box" id="cfgCodeBox"></pre>
+              <pre class="code-box" id="cfgCodeBox" tabindex="0" aria-label="配置内容"></pre>
             </div>
           </div>
         </section>
@@ -416,12 +316,23 @@
     </div>
   </div>
 
+  <dialog id="roleAction" aria-labelledby="actionQuestion">
+    <form method="dialog">
+      <h2 id="actionQuestion"></h2>
+      <p id="actionExplanation"></p>
+      <div class="card-footer">
+        <button class="btn btn-ghost" value="cancel" autofocus>取消</button>
+        <button class="btn btn-primary" value="submit">确认提交</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Modal: Role Add/Edit -->
   <div class="modal-backdrop hidden" id="roleModal">
     <div class="modal modal-lg">
       <div class="modal-head">
         <h3 id="roleModalTitle">新增岗位</h3>
-        <button class="btn btn-icon" data-close="roleModal">✕</button>
+        <button class="btn btn-icon" data-close="roleModal" aria-label="关闭">×</button>
       </div>
       <form id="roleForm" class="modal-body">
         <div class="form-grid">
@@ -563,34 +474,35 @@
   <div class="modal-backdrop hidden" id="taskModal">
     <div class="modal">
       <div class="modal-head">
-        <h3>新建跨岗位依赖任务</h3>
-        <button class="btn btn-icon" data-close="taskModal">✕</button>
+        <h3>新建任务</h3>
+        <button class="btn btn-icon" data-close="taskModal" aria-label="关闭">×</button>
       </div>
       <form id="taskForm" class="modal-body">
         <div class="form-grid">
           <label class="field full">
             <span>任务标题 *</span>
-            <input type="text" id="tTitle" required placeholder="例如：完成计费 API v2 接口改造并过单测" />
+            <input type="text" id="tTitle" required placeholder="例如升级计费接口并通过单元测试" />
           </label>
           <label class="field">
-            <span>责任岗位 *</span>
+            <span>负责岗位 *</span>
             <select id="tOwner" required></select>
           </label>
           <label class="field">
             <span>优先级</span>
             <select id="tPriority">
-              <option value="P0">P0 · 紧急阻塞</option>
-              <option value="P1" selected>P1 · 核心主线</option>
-              <option value="P2">P2 · 常规排期</option>
+              <option value="P0">P0　紧急</option>
+              <option value="P1" selected>P1　重要</option>
+              <option value="P2">P2　常规</option>
             </select>
           </label>
           <label class="field full">
-            <span>前置依赖任务 ID（可选，逗号分隔，如 T-001, T-002；上游完工自动解锁）</span>
-            <input type="text" id="tBlockedBy" placeholder="留空表示立即可认领 (Ready)" />
+            <span>上游任务编号</span>
+            <input type="text" id="tBlockedBy" placeholder="例如 T-001, T-002" />
+            <small>上游全部完成后才可认领。没有依赖时留空。</small>
           </label>
           <label class="field full">
-            <span>交付标准 / 补充说明</span>
-            <textarea id="tDesc" rows="3" placeholder="写清验收口径、产出路径或约束条件"></textarea>
+            <span>交付标准与说明</span>
+            <textarea id="tDesc" rows="3" placeholder="写明验收标准、产物位置或限制条件"></textarea>
           </label>
         </div>
         <div class="modal-foot">
@@ -607,19 +519,20 @@
     <div class="modal">
       <div class="modal-head">
         <h3 id="taskCompleteTitle">标记任务完工</h3>
-        <button class="btn btn-icon" data-close="taskCompleteModal">✕</button>
+        <button class="btn btn-icon" data-close="taskCompleteModal" aria-label="关闭">×</button>
       </div>
       <form id="taskCompleteForm" class="modal-body">
         <div class="form-grid">
           <label class="field full">
-            <span>验收证据 / Commit SHA（可选，将随解锁通知自动发给下游岗位）</span>
-            <input type="text" id="tcEvidence" placeholder="例如 commit a1b2c3d · 12/12 unit tests PASS" />
+            <span>交付证据</span>
+            <input type="text" id="tcEvidence" placeholder="提交编号、测试结果或验收报告路径" />
+            <small>如有任务因此解锁，证据会随通知发给下游岗位。</small>
           </label>
         </div>
         <div class="modal-foot">
           <div class="spacer"></div>
           <button type="button" class="btn btn-ghost btn-sm" data-close="taskCompleteModal">取消</button>
-          <button type="submit" class="btn btn-primary btn-sm">确认完工并解锁下游</button>
+          <button type="submit" class="btn btn-primary btn-sm">确认完工</button>
         </div>
       </form>
     </div>
@@ -629,30 +542,30 @@
   <div class="modal-backdrop hidden" id="peerAskModal">
     <div class="modal">
       <div class="modal-head">
-        <h3>向同事对外 AI 总监发起工单</h3>
-        <button class="btn btn-icon" data-close="peerAskModal">✕</button>
+        <h3>向同事提问</h3>
+        <button class="btn btn-icon" data-close="peerAskModal" aria-label="关闭">×</button>
       </div>
       <form id="peerAskForm" class="modal-body">
         <div class="form-grid">
           <label class="field full">
-            <span>目标同事（填写称呼或 peer_slug，无需知晓对方内部总监名）*</span>
-            <input type="text" id="paToPeer" required placeholder="例如 李四 或 lisi" />
+            <span>收件人 *</span>
+            <input type="text" id="paToPeer" required placeholder="同事的称呼或通道标识" />
           </label>
           <label class="field full">
             <span>工单主题 *</span>
-            <input type="text" id="paSubject" required placeholder="例如：删掉 tier 字段是否影响前端计费页？" />
+            <input type="text" id="paSubject" required placeholder="用一句话描述需要确认的事项" />
           </label>
           <label class="field full">
-            <span>具体问题内容 *</span>
-            <textarea id="paBody" rows="3" required placeholder="写清涉及文件、现象与期望确认的口径（L2 最多 2 轮自动升级人类拍板）"></textarea>
+            <span>问题描述 *</span>
+            <textarea id="paBody" rows="3" required placeholder="写明涉及的文件、现象和希望对方核实的内容"></textarea>
           </label>
           <label class="field full">
-            <span>相关文件 / 证据（可选）</span>
+            <span>相关文件或证据</span>
             <input type="text" id="paEvidence" placeholder="例如 src/billing.py" />
           </label>
         </div>
         <div class="modal-foot">
-          <div class="spacer"></div>
+          <small class="spacer">工单先保存在本机，推送后同事可以拉取。</small>
           <button type="button" class="btn btn-ghost btn-sm" data-close="peerAskModal">取消</button>
           <button type="submit" class="btn btn-primary btn-sm">创建工单</button>
         </div>
@@ -664,18 +577,19 @@
   <div class="modal-backdrop hidden" id="ticketReplyModal">
     <div class="modal">
       <div class="modal-head">
-        <h3 id="ticketReplyTitle">回复跨同事工单</h3>
-        <button class="btn btn-icon" data-close="ticketReplyModal">✕</button>
+        <h3 id="ticketReplyTitle">回复工单</h3>
+        <button class="btn btn-icon" data-close="ticketReplyModal" aria-label="关闭">×</button>
       </div>
       <form id="ticketReplyForm" class="modal-body">
         <div class="form-grid">
           <label class="field full">
             <span>回复内容 *</span>
-            <textarea id="trBody" rows="4" required placeholder="请确认事实准确后再发送；超过 2 轮将自动触发 L2 熔断升级由双方本人拍板"></textarea>
+            <textarea id="trBody" rows="4" required placeholder="写明已核实的结果和仍需确认的问题"></textarea>
+            <small>追问超过工单的轮数上限后，将转交双方本人处理。</small>
           </label>
           <label class="field full">
-            <span>核实证据 / 文件路径（可选）</span>
-            <input type="text" id="trEvidence" placeholder="例如 commit SHA 或具体文件路径" />
+            <span>核实证据</span>
+            <input type="text" id="trEvidence" placeholder="提交编号或文件路径" />
           </label>
         </div>
         <div class="modal-foot">
@@ -692,7 +606,7 @@
     <div class="modal">
       <div class="modal-head">
         <h3>向岗位信箱投递协查消息</h3>
-        <button class="btn btn-icon" data-close="inboxModal">✕</button>
+        <button class="btn btn-icon" data-close="inboxModal" aria-label="关闭">×</button>
       </div>
       <form id="inboxForm" class="modal-body">
         <div class="form-grid">
@@ -731,7 +645,7 @@
     <div class="modal">
       <div class="modal-head">
         <h3>导入团队模板 JSON</h3>
-        <button class="btn btn-icon" data-close="importTplModal">✕</button>
+        <button class="btn btn-icon" data-close="importTplModal" aria-label="关闭">×</button>
       </div>
       <form id="importTplForm" class="modal-body">
         <div class="form-grid">
@@ -764,7 +678,7 @@
           <h3 id="docModalTitle">交接与上下文记忆</h3>
           <p class="sub mono" id="docModalPath"></p>
         </div>
-        <button class="btn btn-icon" data-close="docModal">✕</button>
+        <button class="btn btn-icon" data-close="docModal" aria-label="关闭">×</button>
       </div>
       <div class="modal-body">
         <textarea id="docEditor" class="code-editor" rows="18"></textarea>
@@ -786,7 +700,7 @@
     <div class="modal">
       <div class="modal-head">
         <h3>接入 / 初始化新项目</h3>
-        <button class="btn btn-icon" data-close="projectModal">✕</button>
+        <button class="btn btn-icon" data-close="projectModal" aria-label="关闭">×</button>
       </div>
       <form id="projectForm" class="modal-body">
         <div class="form-grid">
@@ -818,14 +732,14 @@
   <div class="modal-backdrop hidden" id="contractModal">
     <div class="modal">
       <div class="modal-head">
-        <h3>发布 / 更新接口契约</h3>
-        <button class="btn btn-icon" data-close="contractModal">✕</button>
+        <h3>发布或更新接口契约</h3>
+        <button class="btn btn-icon" data-close="contractModal" aria-label="关闭">×</button>
       </div>
       <form id="contractForm" class="modal-body">
         <div class="form-grid">
           <label class="field">
             <span>契约名称 *</span>
-            <input type="text" id="cName" required placeholder="例如：订单接口 v2 Schema 契约" />
+            <input type="text" id="cName" required placeholder="例如订单接口格式" />
           </label>
           <label class="field">
             <span>版本号</span>
@@ -838,17 +752,17 @@
           <label class="field">
             <span>状态</span>
             <select id="cStatus">
-              <option value="agreed" selected>已定案 (agreed)</option>
-              <option value="draft">草案讨论中 (draft)</option>
-              <option value="deprecated">已废弃 (deprecated)</option>
+              <option value="agreed" selected>已定案</option>
+              <option value="draft">草案</option>
+              <option value="deprecated">已废弃</option>
             </select>
           </label>
           <label class="field full">
-            <span>下游消费岗位（逗号分隔）</span>
+            <span>使用岗位（编号用逗号分隔）</span>
             <input type="text" id="cConsumers" placeholder="例如 frontend-dev, qa-verifier" />
           </label>
           <label class="field full">
-            <span>Schema 路径或文档引用（可选）</span>
+            <span>结构定义或文档路径</span>
             <input type="text" id="cSchema" placeholder="例如 src/types/order.ts 或 docs/api.md" />
           </label>
           <label class="field full">
@@ -870,7 +784,7 @@
     <div class="modal modal-lg">
       <div class="modal-head">
         <h3 id="taskDetailTitle">任务详情</h3>
-        <button class="btn btn-icon" data-close="taskDetailModal">✕</button>
+        <button class="btn btn-icon" data-close="taskDetailModal" aria-label="关闭">×</button>
       </div>
       <div class="modal-body">
         <div id="taskDetailMeta" class="detail-meta"></div>

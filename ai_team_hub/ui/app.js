@@ -1,24 +1,6 @@
 const VIEW_META = {
-  roles: {
-    title: "总览与岗位",
-    subtitle: "固定/流动岗位编制、四维上下文健康度与 Git Worktree 实时雷达",
-  },
-  tasks: {
-    title: "任务 DAG 与契约",
-    subtitle: "跨岗位前置依赖看板（完工自动解锁）与共享接口契约",
-  },
-  sync: {
-    title: "跨同事协同",
-    subtitle: "每人独占 Git 隐藏通道（零污染 main）、总监增量简报与 L2 熔断工单",
-  },
-  triage: {
-    title: "前台分诊与模板",
-    subtitle: "Mode A/B 新对话自动派单规则、实时路由模拟与便携团队模板",
-  },
-  ops: {
-    title: "动态、信箱与接入",
-    subtitle: "T3 待执行队列、跨岗位信箱、审计时间轴与 MCP / Hooks 配置中心",
-  },
+  roles: "岗位", tasks: "任务与契约", models: "模型分配",
+  sync: "协同", triage: "分诊与模板", ops: "信箱与动态",
 };
 
 const urlParams = new URLSearchParams(window.location.search);
@@ -36,13 +18,15 @@ const state = {
   completingTaskId: null,
   replyingTicketId: null,
   activeCfgTab: "claude_cli_cmd",
-  roleFilter: "all",
+  roleFilter: "active",
+  selectedRole: null,
+  requestSerial: 0,
   taskRoleFilter: "",
   taskStatusFilter: "all",
   taskSearch: "",
   taskViewMode: urlTaskView === "list" ? "list" : (urlTaskView === "board" || urlTaskView === "kanban") ? "board" : (localStorage.getItem("ath_task_view") || "list"),
   taskCollapsedGroups: { done: true },
-  activeOpsSubTab: ["inbox", "events", "setup"].includes(urlOpsSubTab) ? urlOpsSubTab : (localStorage.getItem("ath_ops_subtab") || "inbox"),
+  activeOpsSubTab: ["inbox", "events", "setup", "queue"].includes(urlOpsSubTab) ? urlOpsSubTab : (localStorage.getItem("ath_ops_subtab") || "inbox"),
   inboxFilter: "unread",
   inboxRoleFilter: "",
   selectedInboxId: null,
@@ -122,18 +106,15 @@ function setActiveTab(tabKey) {
   localStorage.setItem("ath_tab", key);
   document.querySelectorAll(".nav-item[data-tab]").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === key);
+    if (b.dataset.tab === key) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
   });
   document.querySelectorAll(".tab-panel").forEach((p) => {
     p.classList.toggle("active", p.id === `panel-${key}`);
   });
-  $("topbarTitle").textContent = VIEW_META[key].title;
-  $("topbarSubtitle").textContent = VIEW_META[key].subtitle;
-  closeMobileSidebar();
-}
-
-function closeMobileSidebar() {
-  $("sidebar")?.classList.remove("open");
-  $("sidebarScrim")?.classList.remove("open");
+  $("topbarTitle").textContent = VIEW_META[key];
+  if (key === "ops" && state.bundle && typeof loadInboxHistory === "function") loadInboxHistory();
+  window.scrollTo(0, 0);
 }
 
 async function loadHub(selectKey = null) {
@@ -148,7 +129,8 @@ async function loadHub(selectKey = null) {
     sel.innerHTML = `<option value="">尚未接入项目</option>`;
     state.currentKey = null;
     state.bundle = null;
-    renderEmptyHub();
+    $("mainContent").classList.add("hidden");
+    $("emptyProject").classList.remove("hidden");
     return;
   }
   initialized.forEach((p) => {
@@ -158,30 +140,43 @@ async function loadHub(selectKey = null) {
     sel.appendChild(opt);
   });
   const target = selectKey || state.currentKey || initialized[0].project_key;
-  state.currentKey = initialized.some((p) => p.project_key === target)
-    ? target
-    : initialized[0].project_key;
-  sel.value = state.currentKey;
-  await loadProject(state.currentKey);
+  const key = initialized.some((p) => p.project_key === target) ? target : initialized[0].project_key;
+  sel.value = key;
+  await loadProject(key);
 }
 
 async function loadProject(pkey) {
+  const serial = ++state.requestSerial;
+  let bundle;
+  try {
+    bundle = await api(`/api/projects/${encodeURIComponent(pkey)}`);
+  } catch (error) {
+    if (serial !== state.requestSerial) return;
+    $("projectSelect").value = state.currentKey || "";
+    throw error;
+  }
+  if (serial !== state.requestSerial) return;
+  if (state.currentKey !== pkey) {
+    state.selectedRole = null;
+    state.roleFilter = (bundle.roles || []).some(r => r.runtime?.status === "active") ? "active" : "all";
+    state.selectedInboxId = null;
+    state.inboxRoleFilter = "";
+    state.taskRoleFilter = "";
+    state.taskSearch = "";
+    $("taskSearchInput").value = "";
+    state.taskStatusFilter = "all";
+  }
   state.currentKey = pkey;
-  state.bundle = await api(`/api/projects/${encodeURIComponent(pkey)}`);
+  state.bundle = bundle;
+  $("mainContent").classList.remove("hidden");
+  $("emptyProject").classList.add("hidden");
   renderAll();
-}
-
-function renderEmptyHub() {
-  $("kpiStrip").innerHTML = "";
-  $("modelHealth").classList.add("hidden");
-  $("automationSection").classList.add("hidden");
-  $("permanentGrid").innerHTML = `<div class="empty">点击左侧「+ 接入 / 新建项目」，30 秒初始化你的第一支 AI 团队。</div>`;
-  $("ephemeralGrid").innerHTML = "";
 }
 
 function renderAll() {
   if (!state.bundle) return;
-  renderKpis();
+  renderNavigation();
+  renderModelMatrix();
   renderModelHealth();
   renderRoleGrids();
   renderWorktreeRadar();
@@ -205,40 +200,12 @@ function setBadge(id, count) {
   }
 }
 
-function renderKpis() {
+function renderNavigation() {
   const s = state.bundle.summary || {};
-  const ts = state.bundle.task_summary || {};
-  const tks = state.bundle.sync_ticket_summary || {};
-  const peerAlerts = (tks.open_for_me || 0) + (s.file_collision_count || 0);
-
-  if ($("navRoleCount")) $("navRoleCount").textContent = s.total_roles || 0;
-  setBadge("pendingBadge", s.pending_action_count || 0);
-  setBadge("readyTaskBadge", ts.ready || 0);
-  setBadge("unreadInboxBadge", s.unread_inbox_count || 0);
-  setBadge("peerAlertBadge", peerAlerts);
-
-  $("kpiStrip").innerHTML = `
-    <div class="kpi-card">
-      <div class="kpi-label"><span>在岗 / 总编制</span><span class="dot ${s.active_count ? "dot-green" : "dot-idle"}"></span></div>
-      <div class="kpi-val">${s.active_count || 0} <span class="muted">/ ${s.total_roles || 0}</span></div>
-      <div class="kpi-sub">固定 ${s.permanent_count || 0} · 流动 ${s.ephemeral_count || 0}</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label"><span>上下文换班预警</span><span class="dot ${s.handoff_alert_count ? "dot-yellow" : "dot-green"}"></span></div>
-      <div class="kpi-val" style="color:${s.handoff_alert_count ? "var(--amber)" : "var(--text)"}">${s.handoff_alert_count || 0}</div>
-      <div class="kpi-sub">${s.handoff_alert_count ? "四维指标有岗位触达阈值" : "全员上下文窗口健康"}</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label"><span>DAG 任务进度</span><span class="dot ${(ts.blocked || 0) ? "dot-yellow" : "dot-green"}"></span></div>
-      <div class="kpi-val">${ts.ready || 0} <span class="muted">就绪 / ${ts.blocked || 0} 阻塞</span></div>
-      <div class="kpi-sub">进行中 ${ts.in_progress || 0} · 已完工 ${ts.done || 0} · 契约 ${s.contract_count || 0}</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label"><span>Worktree 与协同</span><span class="dot ${peerAlerts ? "dot-red" : (s.dirty_worktree_count ? "dot-yellow" : "dot-green")}"></span></div>
-      <div class="kpi-val">${s.worktree_count || 0} <span class="muted">工作树</span></div>
-      <div class="kpi-sub">${s.file_collision_count ? `⚠ ${s.file_collision_count} 处文件撞车预警` : (s.dirty_worktree_count ? `${s.dirty_worktree_count} 个含未提交改动` : "全部工作区干净")}</div>
-    </div>
-  `;
+  setBadge("pendingBadge", s.pending_action_count);
+  setBadge("readyTaskBadge", state.bundle.task_summary?.ready);
+  setBadge("unreadInboxBadge", s.unread_inbox_count);
+  setBadge("peerAlertBadge", (state.bundle.sync_ticket_summary?.open_for_me || 0) + (s.file_collision_count || 0));
 }
 
 function renderWorktreeChip(wt) {
@@ -281,8 +248,10 @@ function isDirectorRole(r) {
 function renderModelHealth() {
   const panel = $("modelHealth");
   const { model_health: health, model_watch: watch } = state.bundle;
-  panel.classList.toggle("hidden", !health && !watch);
-  if (!health && !watch) return;
+  const alerts = (watch?.alerts || []).length + Number(!!watch?.error)
+    + (health || []).filter(row => ["exhausted", "cooldown", "low"].includes(row.status)).length;
+  setBadge("modelAlertBadge", alerts);
+  panel.classList.toggle("hidden", !alerts);
 
   const watchLabel = { ok: "监听正常", error: "监听异常", off: "监听未开启", stale: "监听记录已过期" };
   const watchText = [watchLabel[watch?.status] || "暂无监听记录",
@@ -296,7 +265,9 @@ function renderModelHealth() {
     if (row.model) grouped.get(key).models.push(row.model);
   }
   const channels = [...grouped.values()].map((row) => {
-    const name = [row.provider, row.models.join("、")].filter(Boolean).join(" / ");
+    const name = row.models.length > 2
+      ? `<details><summary>${escapeHtml(row.provider)} · ${row.models.length} 个模型</summary>${escapeHtml(row.models.join("、"))}</details>`
+      : `<span>${escapeHtml([row.provider, row.models.join("、")].filter(Boolean).join(" / "))}</span>`;
     const label = labels[row.status] || "用量未知";
     const remaining = row.remaining_percent;
     const percent = remaining > 0 && remaining < 0.01 ? "<0.01" : remaining?.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
@@ -305,14 +276,14 @@ function renderModelHealth() {
     const expiry = time && (row.status === "cooldown" ? `冷却至 ${time}` : `${time} 重置`);
     const warning = ["low", "cooldown", "exhausted"].includes(row.status);
     return `<li>
-      <span class="mono">${escapeHtml(name)}</span>
+      ${name}
       <span class="${warning ? "model-warning" : ""}">${escapeHtml([label, quota].filter(Boolean).join(" · "))}</span>
       <span>${escapeHtml([row.reason, expiry].filter(Boolean).join(" · "))}</span>
     </li>`;
   });
-  panel.innerHTML = `
+  $("channelBoard").innerHTML = panel.innerHTML = `
     <div class="model-heading">
-      <h4>模型渠道与监听</h4>
+      <h3>模型渠道与监听</h3>
       <span class="${["error", "stale"].includes(watch?.status) ? "model-warning" : ""}">
         ${escapeHtml(watchText.filter(Boolean).join(" · "))}
       </span>
@@ -321,245 +292,263 @@ function renderModelHealth() {
     ${channels.length ? `<ul>${channels.join("")}</ul>` : '<div class="sub">暂无渠道用量或冷却记录</div>'}`;
 }
 
-function renderRoleModels(role) {
-  const { active_model: active, executed_model: executed, model_event: event } = role.runtime;
-  const describe = (entry) => [entry.provider, entry.model, entry.effort === "default" ? "默认" : entry.effort].filter(Boolean).join(" / ");
-  const primary = role.model_binding ? describe(role.model_binding) : "尚未指定";
-  const backups = role.model_fallbacks || [];
-  const reported = executed ? [active?.provider, executed].filter(Boolean).join(" / ") : active && describe(active);
-  const status = { ready: "待启动", blocked: "受阻", exhausted: "无可用候选", active: "已上岗" }[event?.status];
-  const rank = Number.isInteger(event?.index) ? (event.index ? `备选 ${event.index}` : "主模型") : "";
-  const planned = event?.status === "ready" && event.binding && describe(event.binding);
-  const detail = status && [status, planned, event.reason || rank, event.at && formatShortTime(event.at)].filter(Boolean).join(" · ");
-  const warning = event?.status === "blocked" || event?.status === "exhausted";
-  return `
-    <div class="role-models">
-      <div>主模型 <span class="mono">${escapeHtml(primary)}</span>
-        <span class="model-count" title="${escapeHtml(backups.map(describe).join("\n"))}">备选 ${backups.length}</span>
-        ${role.model_scope === "local" ? '<span class="model-count local-scope">本机覆盖</span>' : ""}
-      </div>
-      <div>${reported ? `${executed ? "实际执行" : "已核对绑定"} <span class="mono">${escapeHtml(reported)}</span>` : "尚无运行回报"}</div>
-      ${detail ? `<div class="${warning ? "model-warning" : ""}">${escapeHtml(detail)}</div>` : ""}
-    </div>`;
+function roleName(r) {
+  const title = r.display_name || r.role_id;
+  return title.replace(/^\[[^\]]+\]\s*/, "") || title;
 }
 
-function renderRoleCard(r) {
-  const catKey = state.bundle.categories[r.category] ? r.category : "dev";
-  const cat = state.bundle.categories[catKey] || { label: r.category };
+function modelLabel(m) {
+  if (!m) return "未指定";
+  const name = ({ "gemini-4-neon": "Neon", "gpt-6.3-astra": "Astra" })[m.model] || m.model;
+  const effort = ({ ultra: "Ultra", xhigh: "XHigh", default: "" })[m.effort] ?? m.effort;
+  return [name, effort].filter(Boolean).join(" ");
+}
+
+function modelFull(m) {
+  return m ? [m.provider, m.model, m.effort === "default" ? "默认" : m.effort].filter(Boolean).join(" / ") : "";
+}
+
+function modelEvidence(rt) {
+  const event = rt.model_event;
+  const status = { ready: "待启动", blocked: "受阻", exhausted: "无可用候选", active: "已上岗" }[event?.status];
+  const planned = event?.status === "ready" && modelFull(event.binding);
+  const reported = rt.executed_model
+    ? "实际执行　" + [rt.active_model?.provider, rt.executed_model].filter(Boolean).join(" / ")
+    : rt.active_model ? "已核对绑定　" + modelFull(rt.active_model) : "尚无运行回报";
+  const message = status && [status, planned, event.reason, event.at && formatShortTime(event.at)].filter(Boolean).join("　");
+  return `<div class="evidence">${escapeHtml(reported)}</div>${message
+    ? `<div class="${["blocked","exhausted"].includes(event.status) ? "model-warning" : "muted"}">${escapeHtml(message)}</div>` : ""}`;
+}
+
+function renderModelMatrix() {
+  const b = state.bundle;
+  const catalog = b.model_catalog;
+  const expired = catalog?.updated_at && Date.now() - Date.parse(catalog.updated_at) > 900000;
+  const status = !catalog?.updated_at ? "目录未同步" : `目录${expired ? "已过期" : "已同步"}　${formatShortTime(catalog.updated_at)}`;
+  $("catalogStatus").textContent = `${status}。保存偏好不会更改现役对话或定时作业。`;
+  const entry = m => `<strong title="${escapeHtml(modelFull(m))}">${escapeHtml(modelLabel(m))}</strong>
+    <span class="muted">${escapeHtml(m?.provider)}</span>`;
+  const lines = (b.roles || []).map(r => {
+    const backups = r.model_fallbacks || [];
+    const note = r.runtime?.status === "retired" ? "已退役" : r.tenure === "automation" ? "定时作业独立配置" : "";
+    return `<tr>
+      <td>${escapeHtml(roleName(r))}${note ? `<span class="muted">${note}</span>` : ""}</td>
+      <td>${entry(r.model_binding)}</td>
+      <td>${backups.length ? backups.map(entry).join("") : "未设置"}</td>
+      <td>${modelEvidence(r.runtime || {})}</td>
+      <td>${r.model_scope === "local" ? "仅本机" : "项目"}</td>
+      <td><button class="btn btn-secondary btn-sm" data-act="edit-model" data-id="${escapeHtml(r.role_id)}">编辑主备</button></td>
+    </tr>`;
+  });
+  $("modelMatrix").innerHTML = lines.length ? `<table class="wt-table model-matrix">
+    <thead><tr><th>岗位</th><th>主模型</th><th>按序备选</th><th>最近回执</th><th>范围</th><th>操作</th></tr></thead>
+    <tbody>${lines.join("")}</tbody></table>` : '<div class="empty">新增岗位后可以在这里分配模型。</div>';
+}
+
+const rosterIcons = {
+  star: '<path d="m12 3 2.9 6 6.6.9-4.8 4.6 1.2 6.5-5.9-3.1L6.1 21l1.2-6.5-4.8-4.6L9.1 9Z"/>',
+  flag: '<path d="M5 21V4c5-4 9 4 15 0v10c-6 4-10-4-15 0"/>',
+  wait: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  live: '<circle cx="12" cy="12" r="9"/><path d="M12 6a6 6 0 0 1 0 12z" fill="currentColor" stroke="none"/>',
+  check: '<path d="M4 13l5 5L20 6"/>',
+  go: '<path d="M9 5l7 7-7 7"/>',
+};
+function glyph(key) {
+  return `<svg class="glyph" aria-hidden="true" viewBox="0 0 24 24">${rosterIcons[key]}</svg>`;
+}
+
+function pendingFor(r) {
+  return state.bundle.pending_actions?.find(a => a.role_id === r.role_id && a.status === "pending"
+    && ["handoff_role", "recover_role", "launch_role", "retire_role"].includes(a.type));
+}
+
+function needsAttention(r) {
+  return ["red", "yellow"].includes(r.health?.level) && r.runtime.status !== "retired";
+}
+
+function unresolvedIds(task) {
+  if (task.unmet_blockers) return task.unmet_blockers.map(b => b.id);
+  const tasks = state.bundle.tasks || [];
+  return (task.blocked_by || []).filter(id => tasks.find(t => t.id === id)?.effective_status !== "done");
+}
+
+function taskCell(rid) {
+  const own = (state.bundle.tasks || []).filter(t => t.owner_role === rid);
+  const doing = own.filter(t => t.effective_status === "in_progress");
+  const blocked = own.filter(t => t.effective_status === "blocked");
+  if (doing.length) return `<span class="working">${glyph("live")} 进行中 ${doing.length}${blocked.length ? "，受阻 " + blocked.length : ""}</span>`;
+  if (blocked.length) {
+    const upstream = new Set(blocked.flatMap(unresolvedIds));
+    const label = upstream.size === 1 ? "等待 " + [...upstream][0] : "受阻 " + blocked.length;
+    return `<span>${glyph("wait")} ${escapeHtml(label)}</span>`;
+  }
+  const ready = own.filter(t => t.effective_status === "ready").length;
+  return ready ? `待领 ${ready}` : "待命";
+}
+
+function rosterRow(r) {
   const rt = r.runtime;
-  const h = r.health;
-  const eff = h.effective_budget || r.handoff_budget;
-  const url = extractThreadUrl(rt.thread_link);
-  const reasons = (h.trigger_reasons || []).join("；");
-  const isDirector = isDirectorRole(r) && r.tenure === "permanent";
-  const isStarred = !!rt.starred;
-  const needsHandoff = h.level === "red" || h.level === "yellow";
-  const glyph = CATEGORY_SVGS[catKey] || CATEGORY_SVGS.dev;
-  const wl = getRoleWorkload(r.role_id);
+  const health = r.health || {};
+  const active = rt.status === "active";
+  const selected = r.role_id === state.selectedRole;
+  const status = pendingFor(r) ? "等待处理" : r.enabled === false ? "停用" :
+    rt.status === "retired" ? "已退役" : !active ? "未上岗" :
+    ({ red: "建议换班", yellow: "接近阈值", green: "正常" })[health.level] || health.label || "未回报";
+  const binding = rt.active_model || r.model_binding;
+  const alert = needsAttention(r);
+  return `<button type="button" class="roster-row" data-role-select="${escapeHtml(r.role_id)}" aria-pressed="${selected}">
+    <span class="roster-name">${CATEGORY_SVGS[r.category] || CATEGORY_SVGS.dev}
+      <strong title="${escapeHtml(r.display_name)}">${escapeHtml(roleName(r))}</strong>
+      ${rt.generation ? `<small>G${escapeHtml(rt.generation)}</small>` : ""}
+      ${rt.starred ? glyph("star") : ""}</span>
+    <span class="bound" title="${escapeHtml(modelFull(binding))}">${escapeHtml(modelLabel(binding))}${rt.active_model ? "" : " · 偏好"}</span>
+    <span class="roster-task">${active ? taskCell(r.role_id) : "—"}</span>
+    <span class="roster-condition ${alert ? "model-warning" : ""}">${alert ? glyph("flag") : status === "正常" ? glyph("check") : ""}${escapeHtml(status)}</span>
+    ${glyph("go")}
+  </button>`;
+}
 
-  // Unified concise status pill (zero duplicate redundant alert banners)
-  let statusText = `${h.label}`;
-  if (h.level === "red") {
-    statusText = rt.compaction_count > 0 ? `建议换班 · 压缩×${rt.compaction_count}` : "建议换班";
-  } else if (h.level === "yellow") {
-    statusText = rt.compaction_count > 0 ? `接近阈值 · 压缩×${rt.compaction_count}` : "接近阈值";
-  } else if (h.level === "green") {
-    statusText = `健康 · ${h.tier_label || "1M"}`;
+function renderInspector(r) {
+  const pane = $("roleInspector");
+  if (!r) {
+    pane.innerHTML = '<p class="muted">选中岗位后查看模型和交接信息。</p>';
+    return;
   }
-
-  const workloadChips = [
-    wl.inProg ? `<span class="work-chip work-chip-accent">进行中 ${wl.inProg}</span>` : "",
-    wl.ready ? `<span class="work-chip">待领 ${wl.ready}</span>` : "",
-    wl.blocked ? `<span class="work-chip">阻塞 ${wl.blocked}</span>` : "",
-    wl.unread ? `<span class="work-chip work-chip-hot">未读信箱 ${wl.unread}</span>` : "",
-  ].filter(Boolean).join("");
-
-  const focusContent = rt.summary
-    ? normalizeDisplayText(rt.summary)
-    : (r.deliverable_goal ? normalizeDisplayText(r.deliverable_goal) : normalizeDisplayText(r.mission));
-  const focusLabel = rt.summary ? "当前进展" : (r.deliverable_goal ? "交付目标" : "岗位职责");
-
-  const metersHtml = `
-    <div class="meters">
-      <div>
-        <div class="meter-label"><span>交互密度</span><span>${rt.item_count} / ${eff.max_items}</span></div>
-        <div class="bar"><div class="bar-fill fill-${h.level}" style="width:${Math.min(100, h.item_pct)}%"></div></div>
-      </div>
-      <div>
-        <div class="meter-label"><span>对话轮数</span><span>${rt.run_count} / ${eff.max_runs}</span></div>
-        <div class="bar"><div class="bar-fill fill-${h.level}" style="width:${Math.min(100, h.run_pct)}%"></div></div>
-      </div>
+  const rt = r.runtime;
+  const h = r.health || {};
+  const budget = h.effective_budget || r.handoff_budget || {};
+  const rid = escapeHtml(r.role_id);
+  const id = `data-id="${rid}"`;
+  const href = extractThreadUrl(rt.thread_link);
+  const summary = normalizeDisplayText(rt.summary || r.deliverable_goal || r.mission);
+  const workload = getRoleWorkload(r.role_id);
+  const work = (state.bundle.tasks || []).filter(t => t.owner_role === r.role_id && ["in_progress","blocked","ready"].includes(t.effective_status));
+  const action = r.enabled === false || r.tenure === "automation" ? "" :
+    rt.status !== "active" || !rt.thread_id ? "launch" : r.tenure === "ephemeral" ? "retire" : "handoff";
+  const pending = pendingFor(r);
+  const chain = [r.model_binding, ...(r.model_fallbacks || [])].filter(Boolean);
+  const status = r.tenure === "automation" ? "自动值班" : r.tenure === "ephemeral" ? "流动岗" : "固定岗";
+  pane.innerHTML = `<div class="inspector-title">
+    <h2>${escapeHtml(roleName(r))}</h2>
+    <button class="btn btn-icon favorite" data-star-role="${rid}" data-star-next="${rt.starred ? 0 : 1}"
+      aria-label="特别关注" aria-pressed="${!!rt.starred}" title="${rt.starred ? "取消关注" : "特别关注"}">${glyph("star")}</button>
     </div>
-  `;
-
-  const actionsHtml = `
-    <div class="role-actions">
-      <div class="role-actions-secondary">
-        <button class="btn btn-secondary btn-xs" data-act="doc" data-id="${escapeHtml(r.role_id)}">交接记忆</button>
-        <button class="btn btn-ghost btn-xs" data-act="edit" data-id="${escapeHtml(r.role_id)}">编辑</button>
-      </div>
-      <div class="role-actions-primary${r.tenure === "automation" ? " hidden" : ""}">
-        ${
-          r.tenure === "permanent"
-            ? `<button class="btn ${needsHandoff ? "btn-handoff-urgent" : "btn-secondary"} btn-xs" data-act="handoff" data-id="${escapeHtml(r.role_id)}">${needsHandoff ? "⚡ 立即换班" : "触发换班"}</button>`
-            : `<button class="btn btn-secondary btn-xs" data-act="retire" data-id="${escapeHtml(r.role_id)}">完工退场</button>`
-        }
-        ${
-          url
-            ? `<a class="btn btn-primary btn-xs" href="${escapeHtml(url)}">↗ 打开对话</a>`
-            : `<button class="btn btn-primary btn-xs" data-act="launch" data-id="${escapeHtml(r.role_id)}">▶ 拉起上岗</button>`
-        }
-      </div>
+    <div class="inspector-meta">${status}　${rid}${rt.generation ? `　第 ${escapeHtml(rt.generation)} 代` : ""}</div>
+    <div class="role-controls">
+      ${href && rt.status !== "retired" ? `<a class="btn btn-primary" href="${escapeHtml(href)}">打开对话</a>` : ""}
+      <button class="btn btn-secondary" data-act="doc" ${id}>交接记录</button>
+      <button class="btn btn-ghost" data-act="edit" ${id}>编辑</button>
     </div>
-  `;
-
-  const headerHtml = `
-    <div class="role-top">
-      <div class="role-ident">
-        <div class="role-glyph" title="${escapeHtml(cat.label)}">${glyph}</div>
-        <div class="role-title-block">
-          <div class="role-title-row">
-            <span class="role-title">${escapeHtml(rt.live_title)}</span>
-            ${isDirector ? `<span class="director-crest">总控中枢</span>` : ""}
-            ${isStarred ? `<span class="star-pill-badge">★ 特别关注</span>` : ""}
-          </div>
-          <div class="role-submeta">
-            <span class="role-cat-tag">${escapeHtml(cat.label)}</span>
-            <span>·</span>
-            <span class="mono">${escapeHtml(r.role_id)}</span>
-          </div>
-        </div>
+    <section>
+      <div class="inspect-heading"><h3>当前任务</h3><span>${workload.unread ? `未读 ${workload.unread}` : ""}</span></div>
+      ${work.length ? work.map(t => `<button class="role-task-link" data-topen="${escapeHtml(t.id)}">
+        <span>${escapeHtml(t.id)}</span>${escapeHtml(t.title)}${glyph("go")}</button>`).join("") :
+        `<p class="muted">${rt.status === "active" ? "暂无进行中或待领的任务" : "当前未在岗"}</p>`}
+      ${summary ? `<details class="role-summary"><summary>${rt.summary ? "最近进展" : "职责与目标"}
+        <span>${rt.summary && rt.updated_at ? escapeHtml(formatShortTime(rt.updated_at)) : ""}</span></summary>
+        <p>${escapeHtml(summary)}</p>${rt.summary && r.mission ? `<p class="muted">${escapeHtml(r.mission)}</p>` : ""}</details>` : ""}
+    </section>
+    <section>
+      <div class="inspect-heading"><h3>模型顺序</h3>
+        <button class="text-button" data-act="edit-model" ${id}>${r.model_scope === "local" ? "本机覆盖" : "项目配置"}　编辑</button>
       </div>
-      <div class="role-top-right">
-        <span class="health-badge health-${h.level}" title="${escapeHtml(reasons || h.label)}">
-          <span class="dot dot-${h.level}"></span>${escapeHtml(statusText)}
-        </span>
-        <button
-          type="button"
-          class="btn-star ${isStarred ? "is-starred" : ""}"
-          data-star-role="${escapeHtml(r.role_id)}"
-          data-star-next="${isStarred ? "0" : "1"}"
-          title="${isStarred ? "取消特别关注" : "设为特别关注（置顶高亮并展开实时动态）"}"
-        >${isStarred ? "★ 已关注" : "☆ 关注"}</button>
-      </div>
-    </div>
-    ${renderRoleModels(r)}
-  `;
+      <ol class="route-list">${chain.map((m,i) => `<li title="${escapeHtml(modelFull(m))}">
+        <div><strong>${escapeHtml(modelLabel(m))}</strong><span>${escapeHtml(m.provider)}</span></div>
+        <span>${i ? "备选 " + i : "主模型"}</span></li>`).join("")}</ol>
+      ${modelEvidence(rt)}
+    </section>
+    <section>
+      <div class="inspect-heading"><h3>上下文</h3><span>${escapeHtml(h.tier_label)}</span></div>
+      ${h.trigger_reasons?.length ? `<p class="model-warning">${escapeHtml(h.trigger_reasons.join("，"))}</p>` : ""}
+      <dl class="context-facts">${[
+        ["对话轮数", rt.run_count, budget.max_runs], ["自动压缩", rt.compaction_count, budget.max_compactions],
+        ["交互条数", rt.item_count, budget.max_items], ["日志 KB", rt.transcript_kb, budget.max_transcript_kb],
+      ].map(([label,value,max]) => `<div><dt>${label}</dt><dd>${escapeHtml(value ?? "—")} / ${escapeHtml(max ?? "—")}</dd></div>`).join("")}</dl>
+      ${pending ? '<p class="pending-role" role="status">已提交，等待总监处理</p>' :
+        action ? `<button class="btn ${needsAttention(r) ? "btn-primary" : "btn-secondary"}" data-act="${action}" ${id}>${roleActionLabel[action]}</button>` : ""}
+    </section>
+    ${renderWorktreeChip(r.worktree_status)}`;
+}
 
-  const cardClasses = [
-    "role-card",
-    `role-cat-${catKey}`,
-    isDirector ? "role-director" : "",
-    isStarred ? "role-starred" : "",
-    rt.status === "retired" ? "retired" : "",
-  ].filter(Boolean).join(" ");
+const roleActionLabel = { launch: "申请上岗", handoff: "申请换班", retire: "申请退场" };
 
-  if (isDirector) {
-    return `
-      <article class="${cardClasses}">
-        ${headerHtml}
-        <div class="director-body">
-          <div class="director-col">
-            <div class="role-focus-box">
-              <div class="role-focus-label">
-                <span>${escapeHtml(focusLabel)}</span>
-                ${rt.updated_at ? `<span class="mono">${escapeHtml(formatShortTime(rt.updated_at))}</span>` : ""}
-              </div>
-              <div class="role-focus-text">${escapeHtml(focusContent)}</div>
-            </div>
-            <p class="role-mission-line" title="${escapeHtml(r.mission)}">职责：${escapeHtml(r.mission)}</p>
-          </div>
-          <div class="director-col">
-            ${renderWorktreeChip(r.worktree_status)}
-            ${metersHtml}
-            ${reasons ? `<div class="reason-strip reason-${h.level}"><strong>预警：</strong>${escapeHtml(reasons)}</div>` : ""}
-            ${workloadChips ? `<div class="role-workload">${workloadChips}</div>` : ""}
-          </div>
-        </div>
-        ${actionsHtml}
-      </article>
-    `;
+// The same upstream task can block multiple roles. Keep every edge, including external IDs.
+function renderDependencies() {
+  const tasks = state.bundle.tasks || [];
+  const owners = new Map(state.bundle.roles.map(r => [r.role_id, r]));
+  const byId = new Map(tasks.map(t => [t.id, t]));
+  const groups = new Map();
+  for (const task of tasks) {
+    if (task.effective_status !== "blocked") continue;
+    for (const id of new Set(unresolvedIds(task))) {
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(task);
+    }
   }
-
-  return `
-    <article class="${cardClasses}">
-      ${headerHtml}
-      <div class="role-focus-box">
-        <div class="role-focus-label">
-          <span>${escapeHtml(focusLabel)}</span>
-          ${rt.updated_at ? `<span class="mono">${escapeHtml(formatShortTime(rt.updated_at))}</span>` : ""}
-        </div>
-        <div class="role-focus-text" title="${escapeHtml(focusContent)}">${escapeHtml(focusContent)}</div>
-      </div>
-      ${reasons ? `<div class="reason-strip reason-${h.level}"><strong>预警：</strong>${escapeHtml(reasons)}</div>` : ""}
-      ${renderWorktreeChip(r.worktree_status)}
-      ${metersHtml}
-      ${workloadChips ? `<div class="role-workload">${workloadChips}</div>` : ""}
-      <p class="role-mission-line" title="${escapeHtml(r.mission)}">职责：${escapeHtml(r.mission)}</p>
-      ${actionsHtml}
-    </article>
-  `;
+  const roots = [...groups].sort((a, b) => b[1].length - a[1].length);
+  const wrap = $("dependencies");
+  if (!roots.length) {
+    wrap.innerHTML = "";
+    return;
+  }
+  const node = (task, root) => {
+    const owner = owners.get(task.owner_role);
+    const caption = owner ? roleName(owner) : task.owner_role || "负责人未知";
+    const label = ({in_progress:"进行中", ready:"待领", blocked:"等待上游"})[task.effective_status];
+    const inner = `<span class="flow-id">${escapeHtml(task.id)}${root && label ? "　" + label : ""}</span>
+      <span class="flow-title">${escapeHtml(task.title)}</span><span class="flow-owner">${escapeHtml(caption)}</span>`;
+    return owner ? `<button data-dependency-role="${escapeHtml(owner.role_id)}" class="flow-node"
+      aria-pressed="${owner.role_id === state.selectedRole}" title="${escapeHtml(task.title)}">${inner}</button>` :
+      `<div class="flow-node">${inner}</div>`;
+  };
+  wrap.innerHTML = `<div class="linehead"><h3>任务依赖</h3>
+    <button class="text-button" data-to-tasks>查看全部任务 ${glyph("go")}</button></div>` +
+    roots.map(([id,children]) => `<div class="flow-group">
+      <div class="upstream">${node(byId.get(id) || { id, title:"未找到上游任务" }, true)}</div>
+      <div class="downstream">${children.map(t => node(t, false)).join("")}</div>
+    </div>`).join("");
 }
 
 function renderRoleGrids() {
   const roles = state.bundle.roles || [];
-  const allPerm = roles.filter((r) => r.tenure === "permanent");
-  const eph = roles.filter((r) => r.tenure === "ephemeral");
-  const automation = roles.filter((r) => r.tenure === "automation");
-  $("automationSection").classList.toggle("hidden", !automation.length);
-  $("automationGrid").innerHTML = automation.map(renderRoleCard).join("");
+  const filters = [
+    ["active", "在岗", r => r.runtime.status === "active"],
+    ["all", "全部", () => true],
+    ["starred", "关注", r => r.runtime.starred],
+    ["alerts", "换班提醒", needsAttention],
+    ["healthy", "正常", r => r.health.level === "green"],
+  ];
+  if (!roles.some(r => r.runtime.status === "active") && state.roleFilter === "active") state.roleFilter = "all";
+  const bar = $("roleFilterBar");
+  bar.innerHTML = filters.map(([key,label,test]) => {
+    const n = roles.filter(test).length;
+    return `<button class="role-filter ${key === "alerts" && n ? "model-warning" : ""}"
+      aria-pressed="${key === state.roleFilter}" data-rfilter="${key}">${label} <span>${n}</span></button>`;
+  }).join("");
+  const include = filters.find(([key]) => key === state.roleFilter)[2];
+  const rank = r => needsAttention(r) ? (r.health.level === "red" ? 0 : 1) : r.runtime.status === "retired" ? 6
+    : isDirectorRole(r) ? 2 : r.runtime.starred ? 3 : r.runtime.status === "active" ? 4 : 5;
+  const visible = roles.filter(include).sort((a,b) => rank(a) - rank(b));
+  const sel = visible.find(r => r.role_id === state.selectedRole) || visible[0];
+  state.selectedRole = sel?.role_id;
+  $("roleList").innerHTML = visible.length ? `<div class="roster-row roster-cols">
+    <span>岗位</span><span>绑定模型</span><span class="roster-task">当前任务</span><span>上下文</span></div>` +
+    visible.map(rosterRow).join("") : '<div class="empty">没有符合筛选条件的岗位</div>';
+  renderInspector(sel);
+  renderDependencies();
+}
 
-  // Sort permanent roles: Director first -> Starred watchlist -> Red/Yellow alerts -> Healthy
-  const sortedPerm = [...allPerm].sort((a, b) => {
-    const da = isDirectorRole(a) ? 0 : 1;
-    const db = isDirectorRole(b) ? 0 : 1;
-    if (da !== db) return da - db;
-    const sa = a.runtime?.starred ? 0 : 1;
-    const sb = b.runtime?.starred ? 0 : 1;
-    if (sa !== sb) return sa - sb;
-    const rank = { red: 0, yellow: 1, green: 2, idle: 3, retired: 4 };
-    return (rank[a.health?.level] ?? 9) - (rank[b.health?.level] ?? 9);
-  });
-
-  const starCount = allPerm.filter((r) => r.runtime?.starred).length;
-  const alertCount = allPerm.filter((r) => r.health?.level === "red" || r.health?.level === "yellow").length;
-  const healthyCount = allPerm.filter((r) => r.health?.level === "green").length;
-
-  const filterBar = $("roleFilterBar");
-  if (filterBar) {
-    const filters = [
-      { key: "all", label: "全部岗位", count: allPerm.length, cls: "" },
-      { key: "starred", label: "★ 特别关注", count: starCount, cls: "pill-star-filter" },
-      { key: "alerts", label: "红黄灯预警", count: alertCount, cls: "" },
-      { key: "healthy", label: "窗口健康", count: healthyCount, cls: "" },
-    ];
-    filterBar.innerHTML = filters
-      .map(
-        (f) => `
-      <button type="button" class="filter-pill ${f.cls} ${state.roleFilter === f.key ? "active" : ""}" data-rfilter="${f.key}">
-        <span>${f.label}</span>
-        <span class="filter-pill-count">${f.count}</span>
-      </button>
-    `
-      )
-      .join("");
+function selectRole(rid) {
+  const role = state.bundle.roles.find(r => r.role_id === rid);
+  if (!role) return;
+  if (![...document.querySelectorAll("[data-role-select]")].some(b => b.dataset.roleSelect === rid)) {
+    state.roleFilter = role.runtime.status === "active" ? "active" : "all";
   }
-
-  const visiblePerm = sortedPerm.filter((r) => {
-    if (state.roleFilter === "starred") return !!r.runtime?.starred;
-    if (state.roleFilter === "alerts") return r.health?.level === "red" || r.health?.level === "yellow";
-    if (state.roleFilter === "healthy") return r.health?.level === "green";
-    return true;
-  });
-
-  $("permCount").textContent = `(${allPerm.length})`;
-  $("ephCount").textContent = `(${eph.length})`;
-  $("permanentGrid").innerHTML = visiblePerm.length
-    ? visiblePerm.map(renderRoleCard).join("")
-    : `<div class="empty">${state.roleFilter === "starred" ? "暂未设置特别关注岗位。点击任意岗位卡片右上角「☆ 关注」即可置顶高亮盯盘。" : "当前筛选条件下暂无岗位。"}</div>`;
-  $("ephemeralGrid").innerHTML = eph.length
-    ? eph.map(renderRoleCard).join("")
-    : `<div class="empty">当前没有进行中的流动岗位。遇到临时专题时随时拉起，做完一键归档退场。</div>`;
+  state.selectedRole = rid;
+  renderRoleGrids();
+  const selected = document.querySelector('[data-role-select][aria-pressed="true"]');
+  selected?.focus({ preventScroll: true });
+  selected?.scrollIntoView({ block: "nearest" });
 }
 
 function renderWorktreeRadar() {
@@ -660,7 +649,7 @@ function renderScheduleRadar() {
               <tr>
                 <td>
                   <div><strong>${escapeHtml(t.title)}</strong></div>
-                  ${t.last_run_error ? `<div class="muted" style="font-size:11px;color:var(--danger)">${escapeHtml(t.last_run_error.slice(0, 120))}</div>` : ""}
+                  ${t.last_run_error ? `<div class="muted" style="font-size:11px;color:var(--red)">${escapeHtml(t.last_run_error.slice(0, 120))}</div>` : ""}
                 </td>
                 <td>
                   <div class="mono">${escapeHtml(t.schedule_label)}</div>
@@ -678,631 +667,553 @@ function renderScheduleRadar() {
   `;
 }
 
+const taskPhaseNames = {
+  in_progress: "进行中", ready: "可认领", blocked: "等待上游", done: "已完成", cancelled: "已取消",
+};
+
+function taskPhase(task) {
+  return task.effective_status || (task.status === "open" ? "ready" : task.status);
+}
+
+function taskRoleNames() {
+  return new Map((state.bundle.roles || []).map((r) => [r.role_id, roleName(r)]));
+}
+
+function taskCommands(t, detail = false) {
+  const phase = taskPhase(t);
+  const action = (key, label) => `<button type="button" data-tact="${key}" data-tid="${escapeHtml(t.id)}"
+    class="btn ${detail && key === "complete" ? "btn-primary" : "btn-ghost"} ${detail ? "btn-sm" : "btn-xs"}">${label}</button>`;
+  return [
+    phase === "ready" && action("claim", "认领"),
+    (phase === "ready" || phase === "in_progress") && action("complete", detail ? "标记完工" : "完工"),
+    phase === "done" && action("reopen", "重开"),
+  ].filter(Boolean).join("");
+}
+
 function openTaskDetailModal(tid) {
-  const t = (state.bundle?.tasks || []).find((x) => x.id === tid);
+  const tasks = new Map((state.bundle?.tasks || []).map((t) => [t.id, t]));
+  const t = tasks.get(tid);
   if (!t) return;
-  const roleMap = Object.fromEntries((state.bundle.roles || []).map((r) => [r.role_id, r.display_name]));
-  const statusLabels = {
-    in_progress: "进行中",
-    ready: "就绪可认领",
-    blocked: "等待上游",
-    done: "已完工",
-    cancelled: "已取消",
-  };
-  const st = t.effective_status || t.status;
-  $("taskDetailTitle").textContent = `${t.id} · ${t.title}`;
-  const blockers = (t.unmet_blockers || [])
-    .map((b) => `<span class="dep-chip">等 ${escapeHtml(b.id)} (${escapeHtml(roleMap[b.owner_role] || b.owner_role)})</span>`)
-    .join("");
-  const unlocks = (t.blocks || []).length
-    ? `<span class="unlock-chip">完工解锁：${escapeHtml(t.blocks.join(", "))}</span>`
-    : "";
-
+  const roles = taskRoleNames();
+  const owner = (item) => escapeHtml(roles.get(item.owner_role) || item.owner_role || "未分配");
+  const phase = taskPhase(t);
+  $("taskDetailTitle").textContent = `${t.id}　${t.title}`;
   $("taskDetailMeta").innerHTML = `
-    <span class="prio prio-${escapeHtml(t.priority)}">${escapeHtml(t.priority)}</span>
-    <span class="pill">${escapeHtml(statusLabels[st] || st)}</span>
-    <span class="meta-chip">负责：${escapeHtml(roleMap[t.owner_role] || t.owner_role)}</span>
-    ${t.updated_at ? `<span class="meta-chip mono">更新：${escapeHtml(formatShortTime(t.updated_at))}</span>` : ""}
-    ${blockers}
-    ${unlocks}
+    <span>${escapeHtml(t.priority)}</span>
+    <span>${escapeHtml(taskPhaseNames[phase] || phase)}</span>
+    <span>负责岗位　${owner(t)}</span>
+    ${t.updated_at ? `<span>更新于 ${escapeHtml(formatShortTime(t.updated_at))}</span>` : ""}
   `;
 
-  const desc = normalizeDisplayText(t.description || "暂无详细说明。");
+  // A dependency can be complete or one of several blockers. Present its actual state.
+  function relations(label, ids) {
+    if (!ids?.length) return "";
+    const rows = ids.map((id) => {
+      const other = tasks.get(id);
+      if (!other) return `<p>${escapeHtml(id)}　任务不在当前项目中</p>`;
+      const status = taskPhase(other);
+      return `<button type="button" data-topen="${escapeHtml(id)}" class="task-neighbor">
+        <span>${escapeHtml(id)}</span><strong>${escapeHtml(other.title)}</strong>
+        <span>${owner(other)}</span><span>${escapeHtml(taskPhaseNames[status] || status)}</span>
+      </button>`;
+    });
+    return `<section><h4>${label}</h4>${rows.join("")}</section>`;
+  }
+
   $("taskDetailBody").innerHTML = `
-    <div>
-      <div class="muted" style="font-size:11.5px;margin-bottom:6px">任务说明</div>
-      <div class="detail-text">${escapeHtml(desc)}</div>
-    </div>
-    ${
-      t.evidence
-        ? `<div>
-            <div class="muted" style="font-size:11.5px;margin-bottom:6px">交付证据</div>
-            <div class="detail-evidence">${escapeHtml(normalizeDisplayText(t.evidence))}</div>
-          </div>`
-        : ""
-    }
+    <section><h4>任务说明</h4><p>${escapeHtml(normalizeDisplayText(t.description || "尚未填写说明"))}</p></section>
+    ${relations("上游任务", t.blocked_by || t.unmet_blockers?.map((b) => b.id))}
+    ${relations("下游任务", t.blocks)}
+    ${t.evidence ? `<section><h4>交付证据</h4><p>${escapeHtml(normalizeDisplayText(t.evidence))}</p></section>` : ""}
   `;
-
   $("taskDetailFooter").innerHTML = `
-    <button type="button" class="btn btn-danger btn-sm" data-tact="delete" data-tid="${escapeHtml(t.id)}">删除</button>
+    <button type="button" class="btn btn-danger btn-sm" data-tact="delete" data-tid="${escapeHtml(t.id)}">删除任务</button>
     <div class="spacer"></div>
-    ${st === "ready" ? `<button type="button" class="btn btn-secondary btn-sm" data-tact="claim" data-tid="${escapeHtml(t.id)}">认领开工</button>` : ""}
-    ${st === "in_progress" || st === "ready" ? `<button type="button" class="btn btn-primary btn-sm" data-tact="complete" data-tid="${escapeHtml(t.id)}">标记完工</button>` : ""}
-    ${st === "done" ? `<button type="button" class="btn btn-secondary btn-sm" data-tact="reopen" data-tid="${escapeHtml(t.id)}">重开任务</button>` : ""}
-    <button type="button" class="btn btn-ghost btn-sm" data-close="taskDetailModal">关闭</button>
+    ${taskCommands(t, true)}
   `;
   $("taskDetailModal").classList.remove("hidden");
+  $("taskDetailTitle").tabIndex = -1;
+  $("taskDetailTitle").focus();
 }
 
 function renderDagBoard() {
-  const filterSel = $("taskRoleFilter");
-  const curVal = state.taskRoleFilter;
-  filterSel.innerHTML = `<option value="">全部岗位</option>`;
-  (state.bundle.roles || []).forEach((r) => {
-    const opt = document.createElement("option");
-    opt.value = r.role_id;
-    opt.textContent = r.display_name;
-    filterSel.appendChild(opt);
+  const roles = taskRoleNames();
+  const filter = $("taskRoleFilter");
+  if (!roles.has(state.taskRoleFilter)) state.taskRoleFilter = "";
+  filter.replaceChildren(new Option("全部岗位", ""));
+  roles.forEach((label, id) => filter.add(new Option(label, id)));
+  filter.value = state.taskRoleFilter;
+
+  const query = state.taskSearch.trim().toLowerCase();
+  const tasks = (state.bundle.tasks || []).filter((t) =>
+    (!state.taskRoleFilter || t.owner_role === state.taskRoleFilter) &&
+    (!query || [t.id, t.title, t.description, t.evidence].join(" ").toLowerCase().includes(query))
+  );
+  const groupByPhase = new Map(Object.keys(taskPhaseNames).map((k) => [k, []]));
+  for (const task of tasks) groupByPhase.get(taskPhase(task))?.push(task);
+  if (!(state.bundle.tasks || []).some((t) => taskPhase(t) === "cancelled")) groupByPhase.delete("cancelled");
+  if (!groupByPhase.has(state.taskStatusFilter)) state.taskStatusFilter = "all";
+  const current = state.taskStatusFilter;
+  const board = state.taskViewMode === "board";
+  $("taskStatusPills").innerHTML = [["all", tasks], ...groupByPhase].map(([key, items]) =>
+    `<button type="button" aria-pressed="${key === current}" data-tstatus="${key}">
+      ${taskPhaseNames[key] || "全部"} <span>${items.length}</span>
+    </button>`
+  ).join("");
+  $("taskViewSwitch").querySelectorAll("[data-tview]").forEach((b) => {
+    const selected = b.dataset.tview === state.taskViewMode;
+    b.classList.toggle("active", selected);
+    b.setAttribute("aria-pressed", selected);
   });
-  filterSel.value = curVal;
 
-  const roleMap = Object.fromEntries((state.bundle.roles || []).map((r) => [r.role_id, r.display_name]));
-  const q = (state.taskSearch || "").trim().toLowerCase();
-  const baseTasks = (state.bundle.tasks || []).filter((t) => {
-    if (curVal && t.owner_role !== curVal) return false;
-    if (q) {
-      const hay = `${t.id} ${t.title} ${t.description || ""} ${t.evidence || ""}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-
-  const cols = [
-    { key: "in_progress", title: "进行中", dot: "dot-yellow" },
-    { key: "ready", title: "就绪可认领", dot: "dot-green" },
-    { key: "blocked", title: "等待上游", dot: "dot-red" },
-    { key: "done", title: "已完工", dot: "dot-idle" },
-  ];
-
-  const pillsEl = $("taskStatusPills");
-  if (pillsEl) {
-    const counts = Object.fromEntries(cols.map((c) => [c.key, baseTasks.filter((t) => t.effective_status === c.key).length]));
-    const pillDefs = [
-      { key: "all", label: "全部", count: baseTasks.length, dot: "" },
-      ...cols.map((c) => ({ key: c.key, label: c.title, count: counts[c.key], dot: c.dot })),
-    ];
-    pillsEl.innerHTML = pillDefs
-      .map(
-        (p) => `
-      <button type="button" class="filter-pill ${state.taskStatusFilter === p.key ? "active" : ""}" data-tstatus="${p.key}">
-        ${p.dot ? `<span class="dot ${p.dot}"></span>` : ""}
-        <span>${p.label}</span>
-        <span class="filter-pill-count">${p.count}</span>
+  function row(t) {
+    const parents = unresolvedIds(t);
+    const summary = [
+      parents.length ? `等待 ${parents.join("、")}` : "",
+      t.blocks?.length ? `下游 ${t.blocks.length} 项` : "",
+      t.evidence ? "含证据" : "",
+    ].filter(Boolean).join("　");
+    const preview = normalizeDisplayText(t.description || t.evidence || "").replace(/\s+/g, " ");
+    const name = roles.get(t.owner_role) || t.owner_role || "未分配";
+    return `<div class="task-entry">
+      <button type="button" class="task-open" data-topen="${escapeHtml(t.id)}">
+        <span class="task-ref"><span data-priority="${escapeHtml(t.priority)}">${escapeHtml(t.priority)}</span>${escapeHtml(t.id)}</span>
+        <span class="task-copy">
+          <strong>${escapeHtml(t.title)}</strong>
+          ${preview ? `<span>${escapeHtml(preview)}</span>` : ""}
+        </span>
+        <span class="task-owner" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+        <span class="task-deps" title="${escapeHtml(summary)}">${escapeHtml(summary || "—")}</span>
       </button>
-    `
-      )
-      .join("");
+      <div class="task-commands">${taskCommands(t)}</div>
+    </div>`;
   }
 
-  document.querySelectorAll("#taskViewSwitch [data-tview]").forEach((b) => {
-    b.classList.toggle("active", b.dataset.tview === state.taskViewMode);
-  });
-
-  const activeCols = state.taskStatusFilter === "all"
-    ? cols
-    : cols.filter((c) => c.key === state.taskStatusFilter);
-
+  const groups = [...groupByPhase].filter(([key, items]) =>
+    current === "all" ? board || items.length : key === current
+  );
   const host = $("dagBoard");
-  if (state.taskViewMode === "board") {
-    host.className = "dag-board";
-    host.innerHTML = activeCols
-      .map((c) => {
-        const items = baseTasks.filter((t) => t.effective_status === c.key);
-        return `
-          <div class="dag-col">
-            <div class="dag-col-head">
-              <span class="dag-col-title"><span class="dot ${c.dot}"></span>${c.title}</span>
-              <span class="badge badge-muted">${items.length}</span>
-            </div>
-            <div class="dag-col-body">
-              ${
-                items.length
-                  ? items
-                      .map((t) => {
-                        const blockers = (t.unmet_blockers || [])
-                          .map((b) => `<span class="dep-chip">等 ${escapeHtml(b.id)}</span>`)
-                          .join("");
-                        const unlocks = (t.blocks || []).length
-                          ? `<span class="unlock-chip">解锁 ${t.blocks.length} 项</span>`
-                          : "";
-                        const cleanDesc = normalizeDisplayText(t.description || "").replace(/\s+/g, " ");
-                        return `
-                          <div class="task-card" data-topen="${escapeHtml(t.id)}">
-                            <div class="task-top">
-                              <span class="prio prio-${escapeHtml(t.priority)}">${escapeHtml(t.priority)}</span>
-                              <span class="mono task-id">${escapeHtml(t.id)}</span>
-                              <span class="meta-chip">${escapeHtml(roleMap[t.owner_role] || t.owner_role)}</span>
-                            </div>
-                            <div class="task-title">${escapeHtml(t.title)}</div>
-                            ${cleanDesc ? `<div class="task-desc">${escapeHtml(cleanDesc)}</div>` : ""}
-                            ${blockers || unlocks ? `<div class="dep-row">${blockers}${unlocks}</div>` : ""}
-                            <div class="task-actions">
-                              ${c.key === "ready" ? `<button class="btn btn-secondary btn-xs" data-tact="claim" data-tid="${escapeHtml(t.id)}">认领</button>` : ""}
-                              ${c.key === "in_progress" || c.key === "ready" ? `<button class="btn btn-primary btn-xs" data-tact="complete" data-tid="${escapeHtml(t.id)}">完工</button>` : ""}
-                              ${c.key === "done" ? `<button class="btn btn-ghost btn-xs" data-tact="reopen" data-tid="${escapeHtml(t.id)}">重开</button>` : ""}
-                              <button class="btn btn-ghost btn-xs" data-topen="${escapeHtml(t.id)}">详情</button>
-                            </div>
-                          </div>
-                        `;
-                      })
-                      .join("")
-                  : `<div class="empty-sm">暂无任务</div>`
-              }
-            </div>
-          </div>
-        `;
-      })
-      .join("");
+  host.className = board ? "task-board" : "task-ledger";
+  const headers = `<div class="task-columns">
+    <span>优先级 / 编号</span><span>任务</span><span>负责岗位</span><span>依赖与证据</span>
+  </div>`;
+  if (!groups.some(([, items]) => items.length)) {
+    host.innerHTML = `<p class="team-empty">${state.bundle.tasks?.length ? "没有匹配的任务。试试清空搜索或切换岗位。" : "暂无任务。新建任务后可指定负责岗位和上游依赖。"}</p>`;
     return;
   }
-
-  // Default: Linear-style balanced collapsible grouped list (zero empty column chasms!)
-  host.className = "dag-groups";
-  const renderedGroups = activeCols
-    .map((c) => {
-      const items = baseTasks.filter((t) => t.effective_status === c.key);
-      if (!items.length && state.taskStatusFilter === "all") return "";
-      const isCollapsed = state.taskStatusFilter === "all" && !!state.taskCollapsedGroups[c.key];
-      return `
-        <div class="dag-group ${isCollapsed ? "is-collapsed" : ""}">
-          <button type="button" class="dag-group-head" data-tgroup-toggle="${c.key}">
-            <span class="dag-group-left">
-              <span class="dag-chevron">▾</span>
-              <span class="dot ${c.dot}"></span>
-              <span>${c.title}</span>
-              <span class="badge badge-muted">${items.length}</span>
-            </span>
-            <span class="muted" style="font-size:11.5px">${isCollapsed ? "点击展开" : "点击收起"}</span>
-          </button>
-          <div class="dag-group-body">
-            ${
-              items.length
-                ? items
-                    .map((t) => {
-                      const blockers = (t.unmet_blockers || [])
-                        .map((b) => `<span class="dep-chip">等 ${escapeHtml(b.id)} (${escapeHtml(roleMap[b.owner_role] || b.owner_role)})</span>`)
-                        .join("");
-                      const unlocks = (t.blocks || []).length
-                        ? `<span class="unlock-chip">完工解锁：${escapeHtml(t.blocks.join(", "))}</span>`
-                        : "";
-                      const preview = normalizeDisplayText(t.description || t.evidence || "").replace(/\s+/g, " ");
-                      return `
-                        <div class="task-row" data-topen="${escapeHtml(t.id)}">
-                          <div class="task-row-main">
-                            <div class="task-row-head">
-                              <span class="prio prio-${escapeHtml(t.priority)}">${escapeHtml(t.priority)}</span>
-                              <span class="mono task-id">${escapeHtml(t.id)}</span>
-                              <span class="task-row-title">${escapeHtml(t.title)}</span>
-                            </div>
-                            ${preview ? `<div class="task-row-preview">${escapeHtml(preview)}</div>` : ""}
-                            <div class="task-row-meta">
-                              <span class="meta-chip">${escapeHtml(roleMap[t.owner_role] || t.owner_role)}</span>
-                              ${blockers}
-                              ${unlocks}
-                              ${t.evidence ? `<span class="meta-chip mono">含证据</span>` : ""}
-                            </div>
-                          </div>
-                          <div class="task-row-actions">
-                            ${c.key === "ready" ? `<button class="btn btn-secondary btn-xs" data-tact="claim" data-tid="${escapeHtml(t.id)}">认领开工</button>` : ""}
-                            ${c.key === "in_progress" || c.key === "ready" ? `<button class="btn btn-primary btn-xs" data-tact="complete" data-tid="${escapeHtml(t.id)}">标记完工</button>` : ""}
-                            ${c.key === "done" ? `<button class="btn btn-ghost btn-xs" data-tact="reopen" data-tid="${escapeHtml(t.id)}">重开</button>` : ""}
-                            <button class="btn btn-ghost btn-xs" data-topen="${escapeHtml(t.id)}">详情</button>
-                          </div>
-                        </div>
-                      `;
-                    })
-                    .join("")
-                : `<div class="empty-sm" style="margin:12px">当前状态暂无任务</div>`
-            }
-          </div>
-        </div>
-      `;
-    })
-    .filter(Boolean)
-    .join("");
-
-  host.innerHTML = renderedGroups || `<div class="empty">没有匹配当前筛选条件的 DAG 任务。</div>`;
+  const panels = groups.map(([key, items]) => {
+    const canFold = !board && current === "all" && !query;
+    const collapsed = canFold && !!state.taskCollapsedGroups[key];
+    const title = `${taskPhaseNames[key]} <span>${items.length}</span>`;
+    const heading = canFold
+      ? `<button class="task-group-title" type="button" data-tgroup-toggle="${key}" aria-expanded="${!collapsed}">${title}</button>`
+      : `<h3 class="task-group-title">${title}</h3>`;
+    return `<section class="task-group">
+      ${heading}
+      ${collapsed ? "" : items.map(row).join("") || `<p class="team-empty">暂无任务</p>`}
+    </section>`;
+  }).join("");
+  host.innerHTML = (board ? "" : headers) + panels;
 }
 
 function renderContracts() {
-  const list = state.bundle.contracts || [];
-  const el = $("contractsList");
-  if (!list.length) {
-    el.innerHTML = `<div class="empty">暂无共享接口契约。点击右上角「+ 发布接口契约」固化上下游口径。</div>`;
-    return;
-  }
-  const roleMap = Object.fromEntries((state.bundle.roles || []).map((r) => [r.role_id, r.display_name]));
-  el.innerHTML = list
-    .map(
-      (c) => `
-    <div class="contract-card">
-      <div class="task-top">
-        <span class="mono task-id">${escapeHtml(c.id)}</span>
-        <span class="pill mono">${escapeHtml(c.version)}</span>
-        <span class="wt-badge ${c.status === "agreed" ? "wt-clean" : c.status === "draft" ? "wt-dirty" : "wt-behind"}">${escapeHtml(c.status)}</span>
+  const contracts = state.bundle.contracts || [];
+  const roles = taskRoleNames();
+  const labels = { agreed: "已定案", draft: "草案", deprecated: "已废弃" };
+  $("contractTotal").textContent = contracts.length;
+  $("contractsList").innerHTML = contracts.map((c) => {
+    const consumers = (c.consumers || []).map((id) => roles.get(id) || id);
+    return `<details>
+      <summary>
+        <span>${escapeHtml(c.id)}</span>
+        <strong>${escapeHtml(c.name)}</strong>
+        <span>${escapeHtml(c.version)}</span>
+        <span>${escapeHtml(roles.get(c.owner_role) || c.owner_role)}</span>
+        <span>${escapeHtml(labels[c.status] || c.status)}</span>
+      </summary>
+      <div class="contract-detail">
+        <div>
+          <p>${escapeHtml(normalizeDisplayText(c.summary))}</p>
+          ${consumers.length ? `<p>使用岗位　${escapeHtml(consumers.join("、"))}</p>` : ""}
+          ${c.schema_or_path ? `<code>${escapeHtml(c.schema_or_path)}</code>` : ""}
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" data-cdel="${escapeHtml(c.id)}">删除契约</button>
       </div>
-      <div class="task-title">${escapeHtml(c.name)}</div>
-      <div class="contract-summary">${escapeHtml(c.summary)}</div>
-      <div class="meta-tags">
-        <span class="meta-chip">负责：${escapeHtml(roleMap[c.owner_role] || c.owner_role)}</span>
-        ${(c.consumers || []).length ? `<span class="meta-chip">消费：${escapeHtml(c.consumers.join(", "))}</span>` : ""}
-        ${c.schema_or_path ? `<span class="meta-chip mono">${escapeHtml(c.schema_or_path)}</span>` : ""}
-      </div>
-      <div class="task-actions">
-        <button class="btn btn-ghost btn-xs" data-cdel="${escapeHtml(c.id)}">删除</button>
-      </div>
-    </div>
-  `
-    )
-    .join("");
+    </details>`;
+  }).join("") || `<p class="team-empty">暂无接口契约。发布后，团队可以查阅版本、负责人和使用岗位。</p>`;
 }
 
 function renderSyncPanel() {
-  const ss = state.bundle.sync_status || {};
-  const prof = state.bundle.peer_profile || ss.profile || {};
-  const line = $("syncStatusLine");
-  line.innerHTML = ss.has_local_ref
-    ? `当前独占通道 <code>${escapeHtml(ss.local_ref || ss.ref)}</code> 已就绪（<code class="mono">${escapeHtml(ss.ref_commit)}</code> · 零冲突、绝不碰 <code>main</code>）。`
-    : `尚无本地 <code>${escapeHtml(ss.local_ref || "refs/ai-team/peers/me")}</code> 快照；点右上角「本地快照」或「推送我的通道」即可生成。`;
+  const sync = state.bundle.sync_status || {};
+  const profile = state.bundle.peer_profile || sync.profile || {};
+  const channel = sync.local_ref || sync.ref;
+  const snapshot = sync.has_local_ref ? `快照 ${sync.ref_commit || "已创建"}` : "暂无本地快照";
+  $("syncStatusLine").innerHTML = `<strong>${escapeHtml(profile.owner_name || "本机")}</strong>
+    <span>${escapeHtml(channel || "尚未配置通道")}</span>
+    <span>${escapeHtml(snapshot)}</span>`;
 
   const banner = $("collisionBanner");
-  const colls = ss.file_collisions || [];
-  if (colls.length) {
-    banner.classList.remove("hidden");
-    banner.innerHTML =
-      `<strong>⚠ 已跟踪文件修改撞车预警：</strong>` +
-      colls.map((c) => `${escapeHtml(c.owner_name)}（${escapeHtml(c.branch || "feature")}）正在同步修改 <code>${escapeHtml(c.files.join(", "))}</code>`).join("；");
-  } else {
-    banner.classList.add("hidden");
-  }
+  const conflicts = sync.file_collisions || [];
+  banner.classList.toggle("hidden", !conflicts.length);
+  banner.innerHTML = conflicts.map((c) => {
+    const where = [c.owner_name, c.branch].filter(Boolean).join(" / ");
+    return `<div>与 ${escapeHtml(where)} 同时修改了 <code>${escapeHtml(c.files.join("、"))}</code></div>`;
+  }).join("");
 
-  $("profOwnerName").value = prof.owner_name || "";
-  $("profPeerSlug").value = prof.peer_slug || "";
-  $("profAutoFetch").checked = prof.auto_fetch_on_session_start !== false;
-  const dSel = $("profDirectorRole");
-  dSel.innerHTML = "";
+  const digest = $("digestDiffBox");
+  if (digest.dataset.project !== state.currentKey) {
+    digest.classList.add("hidden");
+    digest.replaceChildren();
+    digest.dataset.project = state.currentKey;
+    $("peerUrlInput").value = "";
+  }
+  $("profOwnerName").value = profile.owner_name || "";
+  $("profPeerSlug").value = profile.peer_slug || "";
+  $("profAutoFetch").checked = profile.auto_fetch_on_session_start !== false;
+  const director = $("profDirectorRole");
+  director.replaceChildren();
   (state.bundle.roles || []).forEach((r) => {
-    const opt = document.createElement("option");
-    opt.value = r.role_id;
-    opt.textContent = `${r.display_name} (${r.role_id})`;
-    dSel.appendChild(opt);
+    director.add(new Option(`${roleName(r)} (${r.role_id})`, r.role_id));
   });
-  if (prof.director_role_id) dSel.value = prof.director_role_id;
+  if (profile.director_role_id) director.value = profile.director_role_id;
 
-  const peers = ss.peers || [];
-  const pl = $("peersList");
-  if (!peers.length) {
-    pl.innerHTML = `<div class="empty-sm">暂无已同步的队友记录。执行一次拉取、快照或局域网互同步后显示。</div>`;
-  } else {
-    pl.innerHTML = peers
-      .map((p) => {
-        const pslug = p.peer_slug || p.peer_id;
-        const isMe = pslug === prof.peer_slug;
-        const digest = p.digest || {};
-        const dirTxt = p.director_display_name ? `对外总监：${p.director_display_name}` : "";
-        const brTxt = digest.branch ? `分支：${digest.branch}@${digest.head_short || ""}` : "";
-        const filesCnt = (digest.tracked_modified_files || []).length;
-        const noteTxt = digest.ai_note ? `备注：${digest.ai_note}` : "";
-        return `
-          <div class="list-item">
-            <div>
-              <div class="list-item-title">
-                ${escapeHtml(p.owner_name || p.author || pslug)}
-                <span class="mono muted">@${escapeHtml(pslug)}</span>
-                ${isMe ? `<span class="pill">本机</span>` : ""}
-              </div>
-              <div class="list-item-meta">${escapeHtml([dirTxt, brTxt, filesCnt ? `在改已跟踪文件 ${filesCnt} 个` : ""].filter(Boolean).join(" · "))}</div>
-              ${noteTxt ? `<div class="list-item-meta">${escapeHtml(noteTxt)}</div>` : ""}
-              <div class="list-item-meta mono">更新：${escapeHtml(p.updated_at || "-")}</div>
-            </div>
-            ${
-              !isMe
-                ? `<div style="display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0">
-                    <button class="btn btn-ghost btn-xs" data-pdiff="${escapeHtml(pslug)}">相对上次变化</button>
-                    <button class="btn btn-secondary btn-xs" data-pask="${escapeHtml(pslug)}" data-pname="${escapeHtml(p.owner_name || pslug)}">向总监提问</button>
-                  </div>`
-                : ""
-            }
-          </div>
-        `;
-      })
-      .join("");
-  }
+  const peers = sync.peers || [];
+  $("peerTotal").textContent = peers.length;
+  $("peersList").innerHTML = peers.map((p) => {
+    const slug = p.peer_slug || p.peer_id;
+    const self = slug === profile.peer_slug;
+    const info = p.digest || {};
+    const files = info.tracked_modified_files || [];
+    const branch = [info.branch, info.head_short].filter(Boolean).join(" @ ");
+    return `<article class="peer-entry">
+      <div class="peer-heading">
+        <strong>${escapeHtml(p.owner_name || p.author || slug)}</strong>
+        <span>@${escapeHtml(slug)}${self ? "　本人" : ""}</span>
+        <time title="${escapeHtml(p.updated_at)}">${escapeHtml(formatShortTime(p.updated_at))}</time>
+      </div>
+      ${p.director_display_name ? `<p>总监　${escapeHtml(p.director_display_name)}</p>` : ""}
+      ${branch ? `<p>分支　${escapeHtml(branch)}</p>` : ""}
+      ${files.length ? `<details><summary>正在修改 ${files.length} 个文件</summary>
+        <code>${escapeHtml(files.join("\n"))}</code></details>` : ""}
+      ${info.ai_note ? `<p>${escapeHtml(info.ai_note)}</p>` : ""}
+      ${self ? "" : `<div class="peer-actions">
+        <button class="btn btn-ghost btn-sm" data-pdiff="${escapeHtml(slug)}">查看变化</button>
+        <button class="btn btn-secondary btn-sm" data-pask="${escapeHtml(slug)}">向总监提问</button>
+      </div>`}
+    </article>`;
+  }).join("") || `<p class="team-empty">还没有同事进展。拉取全队，或在同步设置中连接同事的局域网地址。</p>`;
 
-  const tks = state.bundle.sync_tickets || [];
-  const tl = $("peerTicketsList");
-  if (!tks.length) {
-    tl.innerHTML = `<div class="empty-sm">暂无跨同事问答工单。点击右上角「+ 向同事总监提问」即可发起。</div>`;
-  } else {
-    tl.innerHTML = tks
-      .map((q) => {
-        const latest = (q.messages || [])[q.messages.length - 1] || {};
-        const stClass = q.status === "escalated_to_humans" ? "wt-behind" : q.status === "answered" ? "wt-clean" : "wt-dirty";
-        return `
-          <div class="list-item">
-            <div>
-              <div class="list-item-title">
-                <span class="mono">${escapeHtml(q.id)}</span>
-                <span class="wt-badge ${stClass}">${escapeHtml(q.status)} · ${q.round_count}/${q.max_rounds}轮</span>
-                ${escapeHtml(q.subject)}
-              </div>
-              <div class="list-item-meta">${escapeHtml(q.from_owner || q.from_peer)} → ${escapeHtml(q.to_owner || q.to_peer)}</div>
-              <div class="list-item-meta">最新：${escapeHtml(latest.body || "")}</div>
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0">
-              ${q.status !== "closed" && q.status !== "escalated_to_humans" ? `<button class="btn btn-secondary btn-xs" data-qreply="${escapeHtml(q.id)}" data-qsubj="${escapeHtml(q.subject)}">回复</button>` : ""}
-              ${q.status !== "closed" ? `<button class="btn btn-ghost btn-xs" data-qclose="${escapeHtml(q.id)}">结案</button>` : ""}
-            </div>
-          </div>
-        `;
-      })
-      .join("");
+  const tickets = state.bundle.sync_tickets || [];
+  const labels = { open: "待回复", answered: "已回复", escalated_to_humans: "待人工处理", closed: "已结案" };
+  $("ticketTotal").textContent = tickets.length;
+  $("peerTicketsList").innerHTML = tickets.map((q) => {
+    const messages = q.messages || [];
+    const rounds = q.round_count && q.max_rounds ? `第 ${q.round_count} / ${q.max_rounds} 轮` : "";
+    const canReply = !["closed", "escalated_to_humans"].includes(q.status);
+    return `<article class="peer-entry">
+      <div class="peer-heading">
+        <strong>${escapeHtml(q.subject)}</strong>
+        <span data-ticket-state="${escapeHtml(q.status)}">${escapeHtml(labels[q.status] || q.status)}</span>
+      </div>
+      <p>${escapeHtml(q.from_owner || q.from_peer)} 至 ${escapeHtml(q.to_owner || q.to_peer)}　${escapeHtml(q.id)}　${escapeHtml(rounds)}</p>
+      ${messages.length ? `<details class="peer-history">
+        <summary>对话记录（${messages.length}）</summary>
+        <ol>${messages.map((msg) => `<li>
+          <strong>${escapeHtml(msg.author_name || msg.author_peer || "未署名")}</strong>
+          <time>${escapeHtml(formatShortTime(msg.at))}</time>
+          <p>${escapeHtml(msg.body)}</p>
+          ${msg.evidence ? `<code>${escapeHtml(msg.evidence)}</code>` : ""}
+        </li>`).join("")}</ol>
+      </details>
+      <p class="peer-latest">${escapeHtml(messages[messages.length - 1].body)}</p>` : ""}
+      <div class="peer-actions">
+        ${canReply ? `<button class="btn btn-secondary btn-sm" data-qreply="${escapeHtml(q.id)}" data-qsubj="${escapeHtml(q.subject)}">回复</button>` : ""}
+        ${q.status !== "closed" ? `<button class="btn btn-ghost btn-sm" data-qclose="${escapeHtml(q.id)}">结案</button>` : ""}
+      </div>
+    </article>`;
+  }).join("") || `<p class="team-empty">暂无未结工单。需要确认接口或进度时，可以向同事提问。</p>`;
+}
+
+async function checkDigest(peer = "") {
+  const key = state.currentKey;
+  const query = peer ? `peer=${encodeURIComponent(peer)}&` : "";
+  try {
+    const res = await api(`/api/projects/${encodeURIComponent(key)}/sync/digest?${query}fetch=1&mark_seen=1`);
+    if (state.currentKey !== key) return;
+    renderDigestDiffBox(res);
+    showToast(`已对比 ${peer || "全部同事"} 相对上次的增量进展`);
+    if (!peer) await loadProject(key);
+  } catch (err) {
+    if (state.currentKey === key) showToast(`对比失败：${err.message}`);
   }
 }
 
 function renderDigestDiffBox(data) {
   const box = $("digestDiffBox");
   box.classList.remove("hidden");
+  // A valid comparison may be based on an older local snapshot after a failed fetch.
+  const cached = data.fetch?.ok === false || data.fetch?.fetched_remote === false;
+  const note = cached ? '<div class="sync-stale">未获取远端更新，以下内容来自本机快照。</div>' : "";
   if (!data.ok) {
-    box.innerHTML = `<div><strong>查询提示：</strong>${escapeHtml(data.error || "未知错误")}</div>`;
+    box.innerHTML = note + escapeHtml(data.error || "暂时无法查询同事进展。");
     return;
   }
   const peers = data.peers || [];
   if (!peers.length) {
-    box.innerHTML = `<div>暂无其他同事的同步摘要。请同事先推送一次 <code>refs/ai-team/peers/&lt;slug&gt;</code> 或局域网互同步。</div>`;
+    box.innerHTML = note + "还没有可比对的同事快照。";
     return;
   }
-  box.innerHTML = peers
-    .map((p) => {
-      const colHtml = (p.file_collisions || []).length
-        ? `<div style="color:var(--amber);margin-top:4px"><strong>⚠ 文件修改撞车：</strong><code>${escapeHtml(p.file_collisions.join(", "))}</code></div>`
-        : "";
-      const commits = (p.new_commits || []).map((c) => `${c.sha} ${c.subject}`).slice(0, 4).join("；");
-      const done = (p.newly_completed_tasks || []).map((t) => `${t.id} ${t.title}`).join("；");
-      const prog = (p.in_progress_tasks || []).map((t) => `${t.id} ${t.title}`).join("；");
-      const cts = (p.changed_contracts || []).map((c) => `${c.name} ${c.version}(${c.change})`).join("；");
-      return `
-        <div style="padding:6px 0;border-bottom:1px solid var(--border-subtle)">
-          <div><strong>${escapeHtml(p.owner_name)}</strong> <span class="mono muted">@${escapeHtml(p.peer_slug)}</span> · 对外总监：${escapeHtml(p.director_display_name || "未设置")} · 对比基线：<code class="mono">${escapeHtml(p.since)}</code></div>
-          ${p.ai_note ? `<div class="mt-sm">总监备注：${escapeHtml(p.ai_note)}</div>` : ""}
-          <div class="muted mt-sm">新增提交：${escapeHtml(commits || "无")} | 新完工任务：${escapeHtml(done || "无")} | 进行中：${escapeHtml(prog || "无")} | 契约变化：${escapeHtml(cts || "无")}</div>
-          ${colHtml}
-        </div>
-      `;
-    })
-    .join("");
+  box.innerHTML = note + peers.map((p) => {
+    const baseline = p.since === "first-check" ? "首次查看" : formatShortTime(p.since);
+    const items = [
+      ["新增提交", (p.new_commits || []).map((c) => `${c.sha} ${c.subject}`)],
+      ["新完成", (p.newly_completed_tasks || []).map((t) => `${t.id} ${t.title}`)],
+      ["进行中", (p.in_progress_tasks || []).map((t) => `${t.id} ${t.title}`)],
+      ["受阻", (p.blocked_tasks || []).map((t) => `${t.id} ${t.title}`)],
+      ["契约变化", (p.changed_contracts || []).map((c) => `${c.name} ${c.version} (${c.change})`)],
+      ["共同修改", p.file_collisions || []],
+    ].filter(([, rows]) => rows.length);
+    return `<article>
+      <strong>${escapeHtml(p.owner_name)}　@${escapeHtml(p.peer_slug)}</strong>
+      <p>总监　${escapeHtml(p.director_display_name || "未设置")}　对比基准　${escapeHtml(baseline)}</p>
+      ${p.ai_note ? `<p>${escapeHtml(p.ai_note)}</p>` : ""}
+      ${items.length ? `<dl>${items.map(([name, rows]) =>
+        `<dt>${name}</dt><dd>${escapeHtml(rows.join("\n"))}</dd>`).join("")}</dl>` : "<p>没有新的变化。</p>"}
+    </article>`;
+  }).join("");
 }
 
 function renderTriagePanel() {
   const cfg = state.bundle.config;
   const triage = cfg.triage || {};
   const comm = cfg.communication || {};
-
-  document.querySelectorAll('input[name="triageMode"]').forEach((inp) => {
-    const checked = inp.value === (triage.mode || "auto_forward");
-    inp.checked = checked;
-    inp.closest(".mode-card").classList.toggle("selected", checked);
-  });
-
+  const rules = $("routingRules");
+  if (rules.dataset.project !== state.currentKey) {
+    rules.dataset.project = state.currentKey;
+    $("simInput").value = "";
+  }
+  $("simResult").classList.add("hidden");
+  $("triageDirty").classList.add("hidden");
+  for (const input of rules.querySelectorAll('[name="triageMode"]')) {
+    input.checked = input.value === (triage.mode || "auto_forward");
+    input.closest(".mode-card").classList.toggle("selected", input.checked);
+  }
   const fbSel = $("fallbackRoleSelect");
-  fbSel.innerHTML = "";
-  state.bundle.roles.forEach((r) => {
-    const opt = document.createElement("option");
-    opt.value = r.role_id;
-    opt.textContent = r.display_name;
-    fbSel.appendChild(opt);
-  });
+  fbSel.replaceChildren(...state.bundle.roles.map(r => new Option(roleName(r), r.role_id)));
   fbSel.value = triage.fallback_role_id || (state.bundle.roles[0]?.role_id ?? "");
-
   $("l2MaxRounds").value = comm.l2_max_ping_pong_rounds ?? 2;
   $("escapePhrases").value = (triage.escape_phrases || []).join(", ");
   $("archiveTriageThread").checked = triage.archive_triage_thread !== false;
+  $("archiveTriageThread").disabled = triage.mode === "confirm_before_forward";
   $("l3Approval").checked = comm.l3_requires_user_approval !== false;
+
+  rules.oninput = () => {
+    $("triageDirty").classList.remove("hidden");
+    $("archiveTriageThread").disabled = rules.querySelector('[value="confirm_before_forward"]').checked;
+  };
+  $("simInput").oninput = () => $("simResult").classList.add("hidden");
 }
 
 function renderConfigSnippet() {
   const cfgs = state.bundle?.client_configs || state.hub?.client_configs || {};
-  $("cfgCodeBox").textContent = cfgs[state.activeCfgTab] || "";
+  const value = cfgs[state.activeCfgTab];
+  $("cfgCodeBox").textContent = value || "当前环境没有提供这份配置。";
+  $("cfgCodeBox").scrollLeft = 0;
+  $("btnCopyConfig").disabled = !value;
+  for (const button of $("cfgTabs").querySelectorAll("[data-cfg]")) {
+    button.setAttribute("aria-pressed", button.dataset.cfg === state.activeCfgTab);
+  }
 }
 
 function setOpsSubTab(key) {
-  const valid = ["inbox", "events", "setup"].includes(key) ? key : "inbox";
+  const tabs = $("opsSubTabs").querySelectorAll("[data-opstab]");
+  const valid = [...tabs].some(tab => tab.dataset.opstab === key) ? key : "inbox";
   state.activeOpsSubTab = valid;
   localStorage.setItem("ath_ops_subtab", valid);
-  document.querySelectorAll("#opsSubTabs [data-opstab]").forEach((b) => {
-    b.classList.toggle("active", b.dataset.opstab === valid);
-  });
-  const paneMap = { inbox: "opsPaneInbox", events: "opsPaneEvents", setup: "opsPaneSetup" };
-  Object.entries(paneMap).forEach(([k, id]) => {
-    $(id)?.classList.toggle("active", k === valid);
-  });
+  for (const tab of tabs) {
+    const active = tab.dataset.opstab === valid;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-pressed", active);
+    $(tab.getAttribute("aria-controls")).classList.toggle("active", active);
+  }
+  loadInboxHistory();
+}
+
+// The project summary includes only the newest 40 messages. Fetch the rest on
+// demand and discard stale replies when the project is refreshed or changed.
+const INBOX_PREVIEW_LIMIT = 40;
+let inboxHistory = {};
+async function loadInboxHistory() {
+  const bundle = state.bundle;
+  if (!bundle || state.activeTab !== "ops" || state.activeOpsSubTab !== "inbox"
+      || (bundle.inboxes?.length || 0) < INBOX_PREVIEW_LIMIT || inboxHistory.bundle === bundle) return;
+  inboxHistory = { bundle, status: "loading" };
+  const box = $("inboxStatus");
+  $("btnAckAllInbox").disabled = true;
+  box.classList.remove("hidden");
+  box.textContent = "正在读取更早的消息…";
+  try {
+    const result = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/inbox`);
+    if (state.bundle !== bundle) return;
+    if (!Array.isArray(result.messages)) throw new Error("消息格式无效");
+    bundle.inboxes = result.messages;
+    inboxHistory.status = "ready";
+    box.classList.add("hidden");
+    renderActivityPanel();
+  } catch (error) {
+    if (state.bundle !== bundle) return;
+    inboxHistory.status = "error";
+    box.textContent = `目前只显示最近 ${INBOX_PREVIEW_LIMIT} 条。读取完整信箱失败，${error.message} `;
+    const retry = document.createElement("button");
+    retry.className = "btn btn-secondary btn-sm";
+    retry.textContent = "重试";
+    retry.onclick = () => {
+      inboxHistory = {};
+      loadInboxHistory();
+    };
+    box.append(retry);
+  }
+}
+
+function renderInbox(fmtRole) {
+  const messages = state.bundle.inboxes || [];
+  const partial = messages.length >= INBOX_PREVIEW_LIMIT &&
+    (inboxHistory.bundle !== state.bundle || inboxHistory.status !== "ready");
+  const unread = messages.filter(m => !m.acked).length;
+  setBadge("opsInboxBadge", partial ? state.bundle.summary?.unread_inbox_count ?? unread : unread);
+  const filter = $("inboxRoleFilter");
+  const recipients = new Set(state.bundle.roles.map(r => r.role_id));
+  for (const message of messages) recipients.add(message.to_role);
+  if (!recipients.has(state.inboxRoleFilter)) state.inboxRoleFilter = "";
+  filter.replaceChildren(new Option("全部收件岗位", ""),
+    ...Array.from(recipients, id => new Option(fmtRole(id), id)));
+  filter.value = state.inboxRoleFilter;
+
+  for (const button of $("inboxFilterTabs").querySelectorAll("[data-infilter]")) {
+    const active = button.dataset.infilter === state.inboxFilter;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", active);
+  }
+  const scoped = messages.filter(m => !state.inboxRoleFilter || m.to_role === state.inboxRoleFilter);
+  const toRead = scoped.filter(m => !m.acked);
+  const ackAll = $("btnAckAllInbox");
+  ackAll.disabled = partial || !toRead.length;
+  const scope = state.inboxRoleFilter ? "本岗" : "全部";
+  ackAll.textContent = scope + "标为已读" + (!partial && toRead.length ? `（${toRead.length}）` : "");
+  const rows = state.inboxFilter === "unread" ? toRead : scoped;
+  const cur = rows.find(m => m.id === state.selectedInboxId) || rows[0];
+  const list = $("inboxList");
+  const reader = $("inboxDetailPane");
+  const wasFocused = list.contains(document.activeElement);
+  state.selectedInboxId = cur?.id || null;
+  if (!cur) {
+    const empty = partial ? "当前列表没有匹配的消息。" : state.inboxFilter === "unread" ? "没有未读消息" : "还没有消息";
+    list.innerHTML = `<p class="ops-empty">${empty}</p>`;
+    reader.innerHTML = `<p class="ops-empty">${scoped.length ? "切到「全部」查看已读消息。" : "可在这里阅读消息和查看交付证据。"}</p>`;
+    return;
+  }
+
+  list.innerHTML = rows.map(m => {
+    const selected = cur.id === m.id;
+    const snippet = normalizeDisplayText(m.body).replace(/\s+/g, " ").slice(0, 150);
+    const route = `${fmtRole(m.from_role)} → ${fmtRole(m.to_role)}`;
+    return `<button type="button" class="inbox-row" data-inselect="${escapeHtml(m.id)}"
+        tabindex="${selected ? 0 : -1}" aria-pressed="${selected}" aria-controls="inboxDetailPane">
+      <span class="inbox-row-top">
+        ${m.acked ? "" : '<span class="inbox-unread" role="img" aria-label="未读"></span>'}
+        <span class="inbox-route" title="${escapeHtml(route)}">${escapeHtml(route)}</span>
+        <time>${escapeHtml(formatShortTime(m.at))}</time>
+      </span>
+      <span class="inbox-subject">${escapeHtml(m.subject || m.kind)}</span>
+      <span class="inbox-snippet">${escapeHtml(snippet)}</span>
+    </button>`;
+  }).join("");
+  const current = list.querySelector('[aria-pressed="true"]');
+  if (wasFocused) current.focus({ preventScroll: true });
+  if (state.activeTab === "ops" && state.activeOpsSubTab === "inbox") {
+    current.scrollIntoView({ block: "nearest" });
+  }
+
+  if (reader.dataset.message !== cur.id) reader.scrollTop = 0;
+  reader.dataset.message = cur.id;
+  reader.innerHTML = `
+    <div class="inbox-reader-head">
+      <h2>${escapeHtml(cur.subject || cur.kind)}</h2>
+      ${cur.acked ? '<span class="inbox-read">已读</span>' :
+        `<button class="btn btn-secondary btn-sm" data-ack-role="${escapeHtml(cur.to_role)}"
+                 data-ack-id="${escapeHtml(cur.id)}">标为已读</button>`}
+    </div>
+    <div class="inbox-meta">
+      <span>${escapeHtml(fmtRole(cur.from_role))} → ${escapeHtml(fmtRole(cur.to_role))}</span>
+      <time>${escapeHtml(formatShortTime(cur.at))}</time>
+      <span>${escapeHtml(cur.id)}</span>
+    </div>
+    <div class="inbox-body">${escapeHtml(normalizeDisplayText(cur.body))}</div>
+    ${cur.evidence ? `<div class="inbox-evidence"><h3>关联证据</h3><pre>${escapeHtml(cur.evidence)}</pre></div>` : ""}`;
+  list.onkeydown = event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const byKey = {
+      ArrowDown: current.nextElementSibling, ArrowUp: current.previousElementSibling,
+      Home: list.firstElementChild, End: list.lastElementChild,
+    };
+    if (!Object.hasOwn(byKey, event.key)) return;
+    event.preventDefault();
+    byKey[event.key]?.click();
+  };
 }
 
 function renderActivityPanel() {
-  const pending = state.bundle.pending_actions || [];
-  const open = pending.filter((a) => a.status === "pending");
-  const pCard = $("pendingCard");
-  const pl = $("pendingList");
-  if (!open.length) {
-    pCard?.classList.add("is-empty");
-    pl.innerHTML = `<div class="pending-ok-inline"><span class="dot dot-green"></span><span>当前无待同步线程动作 · 所有配置均已就绪</span></div>`;
-  } else {
-    pCard?.classList.remove("is-empty");
-    pl.innerHTML = open
-      .map(
-        (a) => `
-      <div class="list-item">
-        <div>
-          <div class="list-item-title">${escapeHtml(a.type)} · <span class="mono">${escapeHtml(a.role_id)}</span></div>
-          <div class="list-item-meta">${escapeHtml(a.note || "")} · <span class="mono">${escapeHtml(formatShortTime(a.created_at))}</span></div>
-        </div>
-        <div style="display:flex;gap:6px;flex-shrink:0">
-          <button class="btn btn-primary btn-xs" data-pa="done" data-aid="${escapeHtml(a.id)}">已完成</button>
-          <button class="btn btn-ghost btn-xs" data-pa="cancelled" data-aid="${escapeHtml(a.id)}">取消</button>
-        </div>
-      </div>
-    `
-      )
-      .join("");
-  }
-
-  // Sync sub-tab visibility + unread inbox badge
+  const { pending_actions: pending = [], events = [], roles } = state.bundle;
+  const names = new Map(roles.map(r => [r.role_id, roleName(r)]));
+  const fmtRole = id => names.get(id) || id || "—";
+  if (inboxHistory.bundle !== state.bundle) $("inboxStatus").classList.add("hidden");
   setOpsSubTab(state.activeOpsSubTab);
-  const allMsgs = state.bundle.inboxes || [];
-  const unreadTotal = allMsgs.filter((m) => !m.acked).length;
-  setBadge("opsInboxBadge", unreadTotal);
+  renderInbox(fmtRole);
 
-  // Populate inbox role filter
-  const rSel = $("inboxRoleFilter");
-  if (rSel) {
-    const prevR = state.inboxRoleFilter;
-    rSel.innerHTML = `<option value="">全部收件岗位</option>`;
-    (state.bundle.roles || []).forEach((r) => {
-      const opt = document.createElement("option");
-      opt.value = r.role_id;
-      opt.textContent = r.display_name;
-      rSel.appendChild(opt);
-    });
-    rSel.value = prevR;
-  }
-
-  document.querySelectorAll("#inboxFilterTabs [data-infilter]").forEach((b) => {
-    b.classList.toggle("active", b.dataset.infilter === state.inboxFilter);
-  });
-
-  // If user is on "unread" filter and 0 unread left, smoothly show "all" only if user didn't filter empty role
-  const filteredMsgs = allMsgs.filter((m) => {
-    if (state.inboxFilter === "unread" && m.acked) return false;
-    if (state.inboxRoleFilter && m.to_role !== state.inboxRoleFilter) return false;
-    return true;
-  });
-
-  if (!filteredMsgs.some((m) => m.id === state.selectedInboxId)) {
-    state.selectedInboxId = filteredMsgs[0]?.id || null;
-  }
-
-  const roleLabelMap = Object.fromEntries(
-    (state.bundle.roles || []).map((r) => [r.role_id, r.display_name || r.role_id])
-  );
-  const fmtRole = (id) => roleLabelMap[id] || id || "-";
-
-  const il = $("inboxList");
-  const reader = $("inboxDetailPane");
-  if (!filteredMsgs.length) {
-    il.innerHTML = `<div class="empty-sm" style="margin:14px">${state.inboxFilter === "unread" ? "🎉 当前没有未读消息（可切换到「全部」翻看历史记录）。" : "暂无符合条件的信箱消息。"}</div>`;
-    reader.innerHTML = `<div class="empty" style="margin:auto">选择左侧任意消息即可在此阅读完整正文与交付证据</div>`;
-  } else {
-    il.innerHTML = filteredMsgs
-      .map((m) => {
-        const selected = m.id === state.selectedInboxId;
-        const snippet = normalizeDisplayText(m.body || "").replace(/\s+/g, " ");
-        return `
-          <div class="inbox-row ${selected ? "is-selected" : ""} ${m.acked ? "is-read" : ""}" data-inselect="${escapeHtml(m.id)}">
-            <div class="inbox-row-top">
-              <span class="inbox-row-route" title="${escapeHtml(`${m.from_role} -> ${m.to_role}`)}">
-                ${m.acked ? "" : `<span class="dot dot-yellow"></span>`}
-                <span>${escapeHtml(fmtRole(m.from_role))} → ${escapeHtml(fmtRole(m.to_role))}</span>
-              </span>
-              <span class="inbox-row-time">${escapeHtml(formatShortTime(m.at))}</span>
-            </div>
-            <div class="inbox-row-subject">${escapeHtml(m.subject || m.kind)}</div>
-            <div class="inbox-row-snippet">${escapeHtml(snippet)}</div>
-          </div>
-        `;
-      })
-      .join("");
-
-    const cur = filteredMsgs.find((m) => m.id === state.selectedInboxId) || filteredMsgs[0];
-    reader.innerHTML = `
-      <div class="inbox-reader-head">
-        <div style="min-width:0;flex:1">
-          <h3 class="inbox-reader-title">${escapeHtml(cur.subject || cur.kind)}</h3>
-          <div class="inbox-reader-meta">
-            <span class="meta-chip">${escapeHtml(fmtRole(cur.from_role))} → ${escapeHtml(fmtRole(cur.to_role))}</span>
-            <span class="meta-chip mono">${escapeHtml(cur.id)}</span>
-            <span class="mono muted">${escapeHtml(formatShortTime(cur.at))}</span>
-            <span class="wt-badge ${cur.acked ? "wt-clean" : "wt-dirty"}">${cur.acked ? "✓ 已读" : "● 未读"}</span>
-          </div>
-        </div>
-        ${
-          !cur.acked
-            ? `<button class="btn btn-primary btn-sm" style="flex-shrink:0" data-ack-role="${escapeHtml(cur.to_role)}" data-ack-id="${escapeHtml(cur.id)}">✓ 标记已读</button>`
-            : ""
-        }
+  const open = pending.filter(a => a.status === "pending");
+  setBadge("opsPendingBadge", open.length);
+  const actions = new Map(Object.entries({
+    launch_role: "上岗", handoff_role: "申请换班", retire_role: "退场", recover_role: "模型恢复",
+    rename_role: "重命名岗位", archive_thread: "归档对话", rename_thread: "重命名对话",
+  }));
+  $("pendingList").innerHTML = open.map(a => `
+    <div class="queue-row">
+      <time>${escapeHtml(formatShortTime(a.created_at))}</time>
+      <div>
+        <strong>${escapeHtml(fmtRole(a.role_id))}　${escapeHtml(actions.get(a.type) || a.type)}</strong>
+        ${[a.note, a.model_plan?.reason].filter(Boolean).map(text => `<p>${escapeHtml(text)}</p>`).join("")}
       </div>
-      <div class="inbox-reader-body">${escapeHtml(normalizeDisplayText(cur.body || ""))}</div>
-      ${
-        cur.evidence
-          ? `<div>
-              <div class="muted" style="font-size:11.5px;margin-bottom:6px">关联证据</div>
-              <div class="detail-evidence">${escapeHtml(cur.evidence)}</div>
-            </div>`
-          : ""
-      }
-    `;
-  }
+      <div class="queue-actions">
+        <button class="btn btn-secondary btn-sm" data-pa="done" data-aid="${escapeHtml(a.id)}">标记完成</button>
+        <button class="btn btn-ghost btn-sm" data-pa="cancelled" data-aid="${escapeHtml(a.id)}">取消</button>
+      </div>
+    </div>`).join("") || '<p class="ops-empty">没有待处理的请求。</p>';
 
-  // Chronological Event Timeline with Kind Filters
-  const evs = state.bundle.events || [];
-  const kindCounts = {};
-  evs.forEach((e) => {
-    const k = e.kind || "other";
-    kindCounts[k] = (kindCounts[k] || 0) + 1;
-  });
-  const kindLabels = {
-    all: "全部",
-    inbox: "信箱",
-    task: "任务",
-    doc: "档案",
-    handoff: "换班",
-    sync: "同步",
-    queue: "队列",
-  };
+  const counts = new Map([["all", events.length]]);
+  const labels = new Map(Object.entries({
+    all: "全部", inbox: "信箱", task: "任务", doc: "交接", handoff: "换班", sync: "同步",
+    queue: "队列", model: "模型", config: "设置", contract: "契约", checkpoint: "检查点",
+  }));
+  for (const event of events) {
+    const kind = event.kind || "other";
+    if (kind !== "all") counts.set(kind, (counts.get(kind) || 0) + 1);
+  }
+  if (!counts.has(state.eventKindFilter)) state.eventKindFilter = "all";
   const kindTabs = $("eventKindTabs");
-  if (kindTabs) {
-    const keys = ["all", ...Object.keys(kindCounts)];
-    kindTabs.innerHTML = keys
-      .map(
-        (k) => `
-      <button type="button" class="filter-pill ${state.eventKindFilter === k ? "active" : ""}" data-evkind="${escapeHtml(k)}">
-        <span>${escapeHtml(kindLabels[k] || k)}</span>
-        <span class="filter-pill-count">${k === "all" ? evs.length : kindCounts[k]}</span>
-      </button>
-    `
-      )
-      .join("");
-  }
-
-  const visEvs = state.eventKindFilter === "all" ? evs : evs.filter((e) => (e.kind || "other") === state.eventKindFilter);
-  const el = $("eventsList");
-  if (!visEvs.length) {
-    el.innerHTML = `<div class="empty-sm">暂无协作事件记录。</div>`;
-  } else {
-    el.innerHTML = visEvs
-      .map(
-        (e) => `
-      <div class="timeline-row">
-        <span class="timeline-kind">${escapeHtml(kindLabels[e.kind] || e.kind || "event")}</span>
-        <div style="min-width:0">
-          <div class="timeline-summary">${escapeHtml(e.summary)}</div>
-          <div class="timeline-route">${escapeHtml(fmtRole(e.source))} → ${escapeHtml(fmtRole(e.target))}</div>
-        </div>
-        <span class="mono muted" style="font-size:11.5px;flex-shrink:0">${escapeHtml(formatShortTime(e.at))}</span>
-      </div>
-    `
-      )
-      .join("");
-  }
+  const restoreFocus = kindTabs.contains(document.activeElement);
+  kindTabs.innerHTML = Array.from(counts, ([kind, n]) => `
+    <button type="button" aria-pressed="${state.eventKindFilter === kind}" data-evkind="${escapeHtml(kind)}">
+      ${escapeHtml(labels.get(kind) || kind)} <span>${n}</span>
+    </button>`).join("");
+  if (restoreFocus) kindTabs.querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
+  const shown = events.filter(e => state.eventKindFilter === "all" || (e.kind || "other") === state.eventKindFilter);
+  $("eventsList").innerHTML = shown.map(e => `
+    <div class="timeline-row">
+      <time>${escapeHtml(formatShortTime(e.at))}</time>
+      <span>${escapeHtml(labels.get(e.kind) || e.kind || "其他")}</span>
+      <div>${escapeHtml(e.summary)}</div>
+      <span>${escapeHtml(fmtRole(e.source))} → ${escapeHtml(fmtRole(e.target))}</span>
+    </div>`).join("") || '<p class="ops-empty">暂无协作动态。</p>';
 }
 
 function populateFormSelects() {
@@ -1630,25 +1541,82 @@ async function copyText(txt, toastMsg) {
   }
 }
 
+function bindRoster() {
+  $("permanentGrid").addEventListener("click", e => {
+    const b = e.target.closest("[data-role-select], [data-dependency-role]");
+    if (b) selectRole(b.dataset.roleSelect || b.dataset.dependencyRole);
+    if (e.target.closest("[data-to-tasks]")) setActiveTab("tasks");
+  });
+  $("roleList").addEventListener("keydown", e => {
+    if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key) || e.altKey || e.ctrlKey || e.metaKey) return;
+    const rows = [...$("roleList").querySelectorAll("[data-role-select]")];
+    const index = rows.indexOf(e.target);
+    if (index === -1) return;
+    e.preventDefault();
+    const next = e.key === "Home" ? 0 : e.key === "End" ? rows.length - 1 : index + (e.key === "ArrowUp" ? -1 : 1);
+    if (rows[next]) selectRole(rows[next].dataset.roleSelect);
+  });
+}
+
+async function requestRoleAction(btn, role, act) {
+  if (pendingFor(role) || btn.disabled) return;
+  const type = { launch: "launch_role", handoff: "handoff_role", retire: "retire_role" }[act];
+  const key = state.currentKey;
+  const question = $("roleAction");
+  $("actionQuestion").textContent = `${roleName(role)} · ${roleActionLabel[act]}`;
+  $("actionExplanation").textContent = "请求会加入总监的待办队列。提交后仍需总监执行，当前对话保持不变。";
+  question.returnValue = "";
+  question.showModal();
+  await new Promise(resolve => question.addEventListener("close", resolve, { once: true }));
+  if (question.returnValue !== "submit" || key !== state.currentKey || !btn.isConnected) return;
+  btn.disabled = true;
+  const job = { type, role_id: role.role_id, note: `${role.display_name} ${roleActionLabel[act]}` };
+  try {
+    await api(`/api/projects/${encodeURIComponent(key)}/actions`, { method: "POST", body: JSON.stringify(job) });
+  } catch (err) {
+    showToast(`未确认提交结果，请先刷新队列：${err.message}`);
+    return;
+  }
+  if (key !== state.currentKey) return;
+  // Disable resubmission even when refreshing a large project fails.
+  (state.bundle.pending_actions ||= []).push({ ...job, status: "pending" });
+  renderRoleGrids();
+  try {
+    await loadProject(key);
+    showToast("已加入总监待办队列");
+  } catch (err) {
+    showToast(`已提交，刷新失败：${err.message}`);
+  }
+}
+
 function bindEvents() {
+  bindRoster();
   document.querySelectorAll(".nav-item[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
   });
 
-  $("btnMobileMenu").addEventListener("click", () => {
-    $("sidebar").classList.toggle("open");
-    $("sidebarScrim").classList.toggle("open");
+  $("btnFirstProject").addEventListener("click", () => $("btnNewProject").click());
+  document.addEventListener("click", event => {
+    if (!event.target.closest("#hubMenu summary")) $("hubMenu").open = false;
   });
-  $("sidebarScrim").addEventListener("click", closeMobileSidebar);
-
-  $("projectSelect").addEventListener("change", (e) => {
-    if (e.target.value) loadProject(e.target.value);
+  $("projectSelect").addEventListener("change", async (e) => {
+    if (!e.target.value) return;
+    try {
+      await loadProject(e.target.value);
+    } catch (error) {
+      showToast(`项目载入失败：${error.message}`);
+    }
   });
 
   $("btnRefresh").addEventListener("click", async () => {
-    if (state.currentKey) {
-      await loadProject(state.currentKey);
-      showToast("已刷新最新状态、任务图与 Git Worktree 雷达");
+    $("btnRefresh").disabled = true;
+    try {
+      await loadHub(state.currentKey);
+      showToast("数据已刷新");
+    } catch (error) {
+      showToast(`刷新失败：${error.message}`);
+    } finally {
+      $("btnRefresh").disabled = false;
     }
   });
 
@@ -1919,23 +1887,14 @@ function bindEvents() {
         method: "POST",
         body: "{}",
       });
-      showToast(`已推送独占通道 ${res.ref}（零冲突、不碰 main）`);
+      showToast(`已推送我的通道 ${res.ref}`);
       await loadProject(state.currentKey);
     } catch (err) {
       showToast(`推送失败：${err.message}`);
     }
   });
 
-  $("btnCheckDigest").addEventListener("click", async () => {
-    try {
-      const res = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/sync/digest?fetch=1&mark_seen=1`);
-      renderDigestDiffBox(res);
-      showToast("已对比全部同事相对上次的增量进展");
-      await loadProject(state.currentKey);
-    } catch (err) {
-      showToast(`查询失败：${err.message}`);
-    }
-  });
+  $("btnCheckDigest").addEventListener("click", () => checkDigest());
 
   $("btnGitSnapshot").addEventListener("click", async () => {
     try {
@@ -2011,7 +1970,7 @@ function bindEvents() {
   $("cfgTabs").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-cfg]");
     if (!btn) return;
-    document.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+    $("cfgTabs").querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
     state.activeCfgTab = btn.dataset.cfg;
     renderConfigSnippet();
@@ -2028,7 +1987,7 @@ function bindEvents() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       document.querySelectorAll(".modal-backdrop:not(.hidden)").forEach((m) => m.classList.add("hidden"));
-      closeMobileSidebar();
+      $("hubMenu").open = false;
     }
   });
 
@@ -2049,7 +2008,7 @@ function bindEvents() {
           method: "POST",
           body: JSON.stringify({ starred: nextStar }),
         });
-        showToast(nextStar ? `已将 ${rid} 加入「★ 特别关注」并置顶盯盘` : `已取消 ${rid} 的特别关注`);
+        showToast(nextStar ? "已关注该岗位" : "已取消关注");
         await loadProject(state.currentKey);
       } catch (err) {
         showToast(`更新关注失败：${err.message}`);
@@ -2091,21 +2050,17 @@ function bindEvents() {
       const act = btn.dataset.act;
       const rid = btn.dataset.id;
       const role = state.bundle.roles.find((r) => r.role_id === rid);
-      if (act === "edit") return openRoleModal(role);
-      if (act === "doc") return openDocModal(rid);
-      if (act === "handoff" || act === "retire" || act === "launch") {
-        const map = {
-          handoff: { type: "handoff_role", note: `UI 请求触发 ${role.display_name} 上下文换班` },
-          retire: { type: "retire_role", note: `UI 请求流动岗 ${role.display_name} 完工归档退场` },
-          launch: { type: "launch_role", note: `UI 请求拉起 ${role.display_name} 上岗` },
-        }[act];
-        await api(`/api/projects/${encodeURIComponent(state.currentKey)}/actions`, {
-          method: "POST",
-          body: JSON.stringify({ ...map, role_id: rid }),
-        });
-        showToast("已加入总监待执行队列");
-        await loadProject(state.currentKey);
+      if (!role) return;
+      if (act === "edit" || act === "edit-model") {
+        openRoleModal(role);
+        if (act === "edit-model") {
+          $("modelChain").scrollIntoView({ block: "center" });
+          $("modelChain").querySelector("input,select")?.focus({ preventScroll: true });
+        }
+        return;
       }
+      if (act === "doc") return openDocModal(rid);
+      if (roleActionLabel[act]) await requestRoleAction(btn, role, act);
       return;
     }
 
@@ -2158,12 +2113,21 @@ function bindEvents() {
 
     const ackBtn = e.target.closest("[data-ack-id]");
     if (ackBtn) {
-      await api(
-        `/api/projects/${encodeURIComponent(state.currentKey)}/inbox/${encodeURIComponent(ackBtn.dataset.ackRole)}/${encodeURIComponent(ackBtn.dataset.ackId)}/ack`,
-        { method: "POST", body: "{}" }
-      );
-      showToast("已标记信箱消息为已读");
-      await loadProject(state.currentKey);
+      const key = state.currentKey;
+      ackBtn.disabled = true;
+      try {
+        await api(
+          `/api/projects/${encodeURIComponent(key)}/inbox/${encodeURIComponent(ackBtn.dataset.ackRole)}/${encodeURIComponent(ackBtn.dataset.ackId)}/ack`,
+          { method: "POST", body: "{}" }
+        );
+        if (state.currentKey !== key) return;
+        showToast("消息已标为已读");
+        await loadProject(key);
+      } catch (error) {
+        showToast(`更新信箱失败，${error.message}`);
+      } finally {
+        ackBtn.disabled = false;
+      }
     }
 
     const paBtn = e.target.closest("[data-pa]");
@@ -2177,17 +2141,7 @@ function bindEvents() {
     }
 
     const pdiffBtn = e.target.closest("[data-pdiff]");
-    if (pdiffBtn) {
-      try {
-        const res = await api(
-          `/api/projects/${encodeURIComponent(state.currentKey)}/sync/digest?peer=${encodeURIComponent(pdiffBtn.dataset.pdiff)}&fetch=1&mark_seen=1`
-        );
-        renderDigestDiffBox(res);
-        showToast(`已对比 ${pdiffBtn.dataset.pdiff} 相对上次的增量进展`);
-      } catch (err) {
-        showToast(`对比失败：${err.message}`);
-      }
-    }
+    if (pdiffBtn) await checkDigest(pdiffBtn.dataset.pdiff);
 
     const paskBtn = e.target.closest("[data-pask]");
     if (paskBtn) {
@@ -2307,42 +2261,61 @@ function bindEvents() {
   });
 
   $("btnSaveRules").addEventListener("click", async () => {
+    if (!$("l2MaxRounds").reportValidity()) return;
     const mode = document.querySelector('input[name="triageMode"]:checked')?.value || "auto_forward";
-    const escapes = $("escapePhrases")
-      .value.split(/[,，\n]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    await api(`/api/projects/${encodeURIComponent(state.currentKey)}/settings`, {
-      method: "PUT",
-      body: JSON.stringify({
-        triage: {
-          mode,
-          fallback_role_id: $("fallbackRoleSelect").value,
-          escape_phrases: escapes,
-          archive_triage_thread: $("archiveTriageThread").checked,
-        },
-        communication: {
-          l2_max_ping_pong_rounds: Number($("l2MaxRounds").value),
-          l3_requires_user_approval: $("l3Approval").checked,
-        },
-      }),
-    });
-    showToast("前台分诊与协作规则已保存");
-    await loadProject(state.currentKey);
+    const escapes = $("escapePhrases").value.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean);
+    const key = state.currentKey;
+    $("btnSaveRules").disabled = true;
+    try {
+      await api(`/api/projects/${encodeURIComponent(key)}/settings`, {
+        method: "PUT",
+        body: JSON.stringify({
+          triage: {
+            mode,
+            fallback_role_id: $("fallbackRoleSelect").value,
+            escape_phrases: escapes,
+            archive_triage_thread: $("archiveTriageThread").checked,
+          },
+          communication: {
+            l2_max_ping_pong_rounds: Number($("l2MaxRounds").value),
+            l3_requires_user_approval: $("l3Approval").checked,
+          },
+        }),
+      });
+      if (state.currentKey !== key) return;
+      showToast("分诊规则已保存");
+      await loadProject(key);
+    } catch (error) {
+      showToast(`更新分诊规则失败，${error.message}`);
+    } finally {
+      $("btnSaveRules").disabled = false;
+    }
   });
 
   $("btnSimulate").addEventListener("click", async () => {
     const txt = $("simInput").value.trim();
-    if (!txt) return;
-    const res = await api(
-      `/api/projects/${encodeURIComponent(state.currentKey)}/route?text=${encodeURIComponent(txt)}`
-    );
     const box = $("simResult");
     box.classList.remove("hidden");
-    box.innerHTML = `
-      <div><strong>分诊结果：</strong>${escapeHtml(res.target_display_name || "当前对话原地处理")}</div>
-      <div class="mt-sm muted">${escapeHtml(res.reason)}</div>
-    `;
+    if (!txt) {
+      box.textContent = "先输入一条需求。";
+      $("simInput").focus();
+      return;
+    }
+    const bundle = state.bundle;
+    $("btnSimulate").disabled = true;
+    box.textContent = "正在匹配岗位…";
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(state.currentKey)}/route?text=${encodeURIComponent(txt)}`);
+      if (state.bundle !== bundle || $("simInput").value.trim() !== txt) return;
+      let target = res.target_display_name || "留在当前对话";
+      if (res.decision === "stay_local_or_director") target = `留在当前对话或交给${res.fallback_display_name || "总监"}`;
+      if (res.decision === "route_to_role" && res.mode === "confirm_before_forward") target = `确认后转给${target}`;
+      box.innerHTML = `<strong>${escapeHtml(target)}</strong><p>${escapeHtml(res.reason)}</p>`;
+    } catch (error) {
+      if (state.bundle === bundle) box.textContent = `预览失败，${error.message}`;
+    } finally {
+      $("btnSimulate").disabled = false;
+    }
   });
 
   $("btnNewProject").addEventListener("click", () => {
@@ -2380,6 +2353,7 @@ function bindEvents() {
 
   const catalogCmd = () => `目标项目 ${JSON.stringify(state.bundle.project_root)}。先核对 Hub 工具清单。若旧连接缺少所需动作或字段，使用同一本机环境的 ai-team-hub mcp 新建标准输入输出连接，用 tools/list 核验，再用 tools/call 调用同名工具，每次显式传 project。仍不支持或先前投递结果不明时停止并说明，禁止重发。\n` +
     `读取 T3 orchestrator_capabilities 的 providers。目录有截断且缺少岗位候选时按模型补查，合并后通过 team_handoff(action="sync_models", providers=完整合并结果) 更新本机目录。仅传实例、模型、选项与可用性字段，不传凭据。`;
+  $("btnCatalog").addEventListener("click", () => $("copyModelCatalog").click());
   $("copyModelCatalog").addEventListener("click", () => {
     copyText(`只同步模型目录，不执行待办、不改编制或线程。\n${catalogCmd()}`, "已复制目录同步口令，请发给总监");
   });
@@ -2395,6 +2369,7 @@ function bindEvents() {
   $("btnCopySyncCmd2").addEventListener("click", syncCmd);
 
   $("btnSyncAgents").addEventListener("click", async () => {
+    if (!confirm("将本机共享的规则和技能同步到已安装的客户端，继续吗？")) return;
     try {
       const res = await api("/api/sync-agents", { method: "POST", body: JSON.stringify({ check: false }) });
       showToast(res.ok ? "四端全局规则与共享 Skill 同步完成" : "同步返回非零退出码");
