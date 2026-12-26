@@ -73,9 +73,19 @@ ai-team-hub demo --serve
 
 ---
 
+## Desktop cockpit
+
+Open `ai-team-hub serve --app` on Windows, or run `ai-team-hub serve` for the browser. The top bar switches between roles, tasks, models, collaboration, inbox and triage.
+
+- **Roles (岗位)** keeps the roster beside the selected role. Use ↑, ↓, Home and End to switch rows. Select a dependency to inspect its owner. A submitted handoff remains pending until the director handles it.
+- **Tasks (任务)** links upstream and downstream work to its evidence. **Models (模型)** separates primary and fallback settings, storage scope and execution receipts.
+- **Collaboration (协同)** keeps tickets beside peer progress. **Inbox (信箱)** keeps the message list beside the reader, with pending actions on a separate tab. **Triage (分诊)** previews saved routing rules without sending a message.
+
+See the [desktop layout and interaction guide](docs/desktop-design.md) and [local visual checks](docs/desktop-visual.md) for the six views, both themes and three desktop sizes.
+
 ## Per-role model selection
 
-Open **Overview & Roles → Edit** to select a provider instance, model and reasoning effort for the primary and each ordered fallback. Drag a row or use the arrow buttons to change priority. The existing `model_binding` remains the primary. Older roles have an empty `model_fallbacks` list. Saving a preference leaves current threads and scheduled jobs alone.
+Open **Models → Edit chain (模型 → 编辑主备)** to select a provider instance, model and reasoning effort for the primary and each ordered fallback. Drag a row or use the arrow buttons to change priority. The existing `model_binding` remains the primary. Older roles have an empty `model_fallbacks` list. Saving a preference leaves current threads and scheduled jobs alone.
 
 Use the catalog-only command in the editor to have your T3 director sync the target project's provider capabilities. Refresh the cockpit and reopen the editor. The local snapshot expires after 15 minutes. A catalog entry does not guarantee capacity or quota.
 

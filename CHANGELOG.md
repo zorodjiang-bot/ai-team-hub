@@ -2,6 +2,13 @@
 
 All notable changes to **AI Team Hub (Team OS)** are documented in this file.
 
+## [3.0.0] - 2026-12-26
+
+- Rebuilt the desktop cockpit around a keyboard-navigable roster, an adjacent inspector and task dependencies linked to owners. Handoff requests now stay visibly pending until processed.
+- Added a dedicated models view for comparing priority, local overrides, provider health and execution evidence. Model selection and storage semantics are unchanged.
+- Reworked task and contract navigation, peer comparisons, tickets, triage and the inbox. Older messages are loaded on demand and a failed history request blocks bulk marking.
+- Added optional browser interaction tests and a local 36-image visual check covering six desktop views, three viewport sizes and two themes. Runtime dependencies remain unchanged.
+
 ## [2.6.0] - 2026-12-26
 
 - Added ordered fallback models per role, with project defaults and optional machine-local overrides.
