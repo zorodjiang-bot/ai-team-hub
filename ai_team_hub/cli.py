@@ -9,7 +9,7 @@ import os
 import sys
 from pathlib import Path
 
-from ai_team_hub import __version__, core, demo, hooks, sync_agent_configs, team_sync, worktree_radar
+from ai_team_hub import __version__, core, demo, hooks, model_dispatch, model_health, model_watch, sync_agent_configs, team_sync, worktree_radar
 from ai_team_hub import tasks as task_engine
 
 
@@ -56,6 +56,31 @@ def main(argv: list[str] | None = None) -> int:
     p_rt.add_argument("--project", default=".")
     p_rt.add_argument("--text", required=True)
 
+    models = sub.add_parser("models", help="Sync local T3 capabilities and resolve role models")
+    model_commands = models.add_subparsers(dest="model_cmd", required=True)
+    watch = model_commands.add_parser("watch", help="Observe registered T3 roles and cached limits")
+    watch.add_argument("--project", default=".")
+    control = watch.add_mutually_exclusive_group(required=True)
+    for action in ("start", "stop", "once", "status"):
+        control.add_argument(f"--{action}", action="store_true")
+    control.add_argument("--worker", help=argparse.SUPPRESS)
+    local = model_commands.add_parser("local", help="Set local model chains by role ID; null clears an override")
+    local.add_argument("--project", default=".")
+    local.add_argument("--file", required=True, help="Role-to-policy JSON file or - for stdin")
+    for command in ("sync", "plan", "fail"):
+        sp = model_commands.add_parser(command)
+        sp.add_argument("--project", default=".")
+        if command == "sync":
+            sp.add_argument("--file", required=True, help="Capabilities JSON file or - for stdin")
+        else:
+            sp.add_argument("--role", required=True)
+            sp.add_argument("--action-id", default="", required=command == "fail", help="Omit to preview only")
+        if command == "fail":
+            sp.add_argument("--attempt-id", required=True)
+            sp.add_argument("--failure", required=True, choices=[*model_health.REJECTIONS, *model_dispatch.STOP_REASONS])
+            sp.add_argument("--confirmed-not-started", action="store_true")
+            sp.add_argument("--retry-after", type=int)
+
     p_hb = sub.add_parser("heartbeat", help="Update runtime heartbeat / active thread for a role")
     p_hb.add_argument("--project", default=".")
     p_hb.add_argument("--role", required=True)
@@ -73,6 +98,10 @@ def main(argv: list[str] | None = None) -> int:
     p_hb.add_argument("--branch", default="")
     p_hb.add_argument("--worktree", default="")
     p_hb.add_argument("--archive-previous", action="store_true")
+    p_hb.add_argument("--active-model", type=json.loads, help="Verified {provider,model,effort} as JSON")
+    p_hb.add_argument("--executed-model", default="")
+    p_hb.add_argument("--action-id", default="")
+    p_hb.add_argument("--attempt-id", default="")
 
     p_ev = sub.add_parser("log-event", help="Append collaboration event")
     p_ev.add_argument("--project", default=".")
@@ -295,6 +324,38 @@ def main(argv: list[str] | None = None) -> int:
         _print_json(core.route_request(args.project, args.text))
         return 0
 
+    if args.cmd == "models":
+        if args.model_cmd == "watch":
+            if args.worker:
+                model_watch.run(args.project, args.worker)
+                return 0
+            if args.start:
+                result = model_watch.start(args.project)
+            elif args.stop:
+                result = model_watch.stop(args.project)
+            elif args.once:
+                result = model_watch.scan(args.project)
+            else:
+                result = model_watch.summary(core.load_team_config(args.project)["project_key"])
+            _print_json(result)
+            return 2 if result.get("status") in ("error", "stale") else 0
+        if args.model_cmd in ("sync", "local"):
+            raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8-sig")
+            data = json.loads(raw)
+            if args.model_cmd == "local":
+                _print_json(model_dispatch.set_local_models(args.project, data))
+                return 0
+            providers = data.get("providers") if isinstance(data, dict) else data
+            _print_json(model_dispatch.sync_models(core.load_team_config(args.project)["project_key"], providers))
+            return 0
+        result = model_dispatch.plan_model(
+            args.project, args.role, action_id=args.action_id, attempt_id=getattr(args, "attempt_id", ""),
+            failure=getattr(args, "failure", ""), retry_after=getattr(args, "retry_after", None),
+            confirmed_not_started=getattr(args, "confirmed_not_started", False),
+        )
+        _print_json(result)
+        return 0 if result["status"] == "ready" else 2
+
     if args.cmd == "heartbeat":
         cur = core.update_heartbeat(
             args.project,
@@ -313,6 +374,10 @@ def main(argv: list[str] | None = None) -> int:
             branch=args.branch,
             worktree=args.worktree,
             archive_previous=args.archive_previous,
+            active_model=args.active_model,
+            executed_model=args.executed_model,
+            action_id=args.action_id,
+            attempt_id=args.attempt_id,
         )
         _print_json({"ok": True, "role_id": args.role, "runtime": cur})
         return 0
@@ -333,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
             _print_json({"project_key": pkey, "actions": items})
             return 0
         if args.pa_cmd == "add":
-            item = core.enqueue_action(pkey, action_type=args.type, role_id=args.role, note=args.note)
+            item = core.enqueue_action(pkey, action_type=args.type, role_id=args.role, note=args.note, config=cfg)
             _print_json({"ok": True, "action": item})
             return 0
         if args.pa_cmd == "done":
@@ -561,6 +626,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.app:
             from ai_team_hub import desktop_app
 
+            model_watch.resume_enabled()
             return desktop_app.launch_desktop_app(host=args.host, port=args.port, idle_seconds=max(60, int(args.idle or 3600)))
         from ai_team_hub import server
 

@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from ai_team_hub import __version__, core, demo, hooks, schedule_radar, sync_agent_configs, team_sync, worktree_radar
+from ai_team_hub import __version__, core, demo, hooks, model_dispatch, schedule_radar, sync_agent_configs, team_sync, worktree_radar
 from ai_team_hub import tasks as task_engine
 
 UI_DIR = core.resource_path("ui")
@@ -133,7 +133,7 @@ class TeamHubHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
         try:
             if path == "/api/health":
-                self._send_json({"ok": True, "version": __version__, "time": core.utc_now(), "lan_ip": _lan_ip()})
+                self._send_json({"ok": True, "app": "ai-team-hub", "version": __version__, "time": core.utc_now(), "lan_ip": _lan_ip()})
                 return
 
             if path == "/api/configs":
@@ -315,12 +315,12 @@ class TeamHubHandler(BaseHTTPRequestHandler):
                 root = _resolve_project_by_key(pkey)
                 role = core.upsert_role(root, body.get("role") or body, is_new=True)
                 queued = None
-                if body.get("queue_launch", True):
+                if body.get("queue_launch", True) and role["tenure"] != "automation" and role["enabled"]:
                     queued = core.enqueue_action(
                         pkey,
                         action_type="launch_role",
                         role_id=role["role_id"],
-                        payload={"display_name": role["display_name"], "model_binding": role["model_binding"]},
+                        config={"project_key": pkey, "roles": [role]},
                         note=f"UI 新增岗位 {role['display_name']}，待总监拉起上岗",
                     )
                 core.append_event(pkey, kind="config", source="ui", target=role["role_id"], summary=f"新增岗位 {role['display_name']}")
@@ -505,9 +505,10 @@ class TeamHubHandler(BaseHTTPRequestHandler):
             m_act = _match(path, r"^/api/projects/([^/]+)/actions$")
             if m_act:
                 pkey = m_act[0]
-                _resolve_project_by_key(pkey)
+                root = _resolve_project_by_key(pkey)
                 item = core.enqueue_action(
                     pkey,
+                    config=core.load_team_config(root),
                     action_type=str(body.get("type") or "").strip(),
                     role_id=str(body.get("role_id") or "").strip(),
                     payload=body.get("payload") or {},
@@ -587,7 +588,7 @@ class TeamHubHandler(BaseHTTPRequestHandler):
                 payload["role_id"] = rid
                 old_cfg = core.load_team_config(root)
                 old_role = next((r for r in old_cfg.get("roles", []) if r["role_id"] == rid), None)
-                role = core.upsert_role(root, payload, is_new=False)
+                role = model_dispatch.save_role(root, payload, scope=body.get("model_scope"))
                 queued = None
                 if old_role and old_role.get("display_name") != role["display_name"]:
                     rt = core.load_runtime_state(pkey).get("roles", {}).get(rid, {})

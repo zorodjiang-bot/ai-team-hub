@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ai_team_hub import model_dispatch, model_health, model_policy, model_watch
+
 HUB_DATA_ROOT = Path(os.environ.get("AI_TEAM_HUB_HOME", Path.home() / ".ai-team-hub"))
 HUB_REGISTRY_PATH = HUB_DATA_ROOT / "hub.json"
 RUNTIME_ROOT = HUB_DATA_ROOT / "runtime"
@@ -330,12 +332,7 @@ def normalize_role(role: dict[str, Any]) -> dict[str, Any]:
             return [x.strip() for x in re.split(r"[,，\n]+", v) if x.strip()]
         return []
 
-    model_raw = role.get("model_binding") or {}
-    model_binding = {
-        "provider": str(model_raw.get("provider") or "antigravity").strip(),
-        "model": str(model_raw.get("model") or "gemini-4-neon").strip(),
-        "effort": str(model_raw.get("effort") or "xhigh").strip(),
-    }
+    model_binding, *model_fallbacks = model_policy.normalize_chain(role)
     budget_raw = role.get("handoff_budget") or {}
     context_tier = str(budget_raw.get("context_tier") or "auto").strip().lower()
     if context_tier not in ("auto", *CONTEXT_TIERS.keys()):
@@ -367,6 +364,7 @@ def normalize_role(role: dict[str, Any]) -> dict[str, Any]:
         "can_merge_main": bool(role.get("can_merge_main", cat_meta["default_can_merge"])),
         "auto_triage_target": bool(role.get("auto_triage_target", tenure != "automation")),
         "model_binding": model_binding,
+        "model_fallbacks": model_fallbacks,
         "handoff_budget": {
             "context_tier": context_tier,
             **eff_budget,
@@ -673,6 +671,18 @@ def save_runtime_state(project_key: str, st: dict[str, Any]) -> None:
 
 
 def compute_health(role: dict[str, Any], rt: dict[str, Any]) -> dict[str, Any]:
+    if role.get("model_scope") == "local":
+        project_binding = role["project_model_binding"] or model_policy.normalize_chain({})[0]
+        active = rt.get("active_model") or role["model_binding"]
+        role = {**role, "model_binding": project_binding}
+    else:
+        active = rt.get("active_model")
+    if active and role.get("handoff_budget", {}).get("context_tier", "auto") == "auto":
+        # Legacy configs materialize tier defaults. Carry over only non-default overrides.
+        old_tier, _ = resolve_effective_budget(role)
+        budget = {k: v for k, v in role.get("handoff_budget", {}).items()
+                  if v != CONTEXT_TIERS[old_tier].get(k)}
+        role = {**role, "model_binding": active, "handoff_budget": budget}
     tier_key, eff = resolve_effective_budget(role)
     tier_meta = CONTEXT_TIERS[tier_key]
     status = rt.get("status", "unassigned")
@@ -819,8 +829,16 @@ def enqueue_action(
     role_id: str,
     payload: dict[str, Any] | None = None,
     note: str = "",
+    config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    actions = load_pending_actions(project_key)
+    if action_type == "recover_role":
+        raise ValueError("在岗模型恢复必须通过 model_failure 提供故障线程和运行记录。")
+    if action_type in model_dispatch.MODEL_ACTIONS:
+        if config is None:
+            config = load_team_config(load_registry()["projects"][project_key]["root"])
+        role = model_dispatch.role_config(config, role_id)
+        binding, *fallbacks = model_policy.normalize_chain(role)
+        payload = {"display_name": role["display_name"], "model_binding": binding, "model_fallbacks": fallbacks}
     item = {
         "id": uuid.uuid4().hex[:10],
         "type": action_type,
@@ -830,26 +848,29 @@ def enqueue_action(
         "status": "pending",
         "created_at": utc_now(),
     }
-    actions.append(item)
-    save_pending_actions(project_key, actions)
+    with model_dispatch.runtime_lock(project_key):
+        actions = load_pending_actions(project_key)
+        actions.append(item)
+        save_pending_actions(project_key, actions)
     return item
 
 
 def complete_action(project_key: str, action_id: str, *, status: str = "done", note: str = "") -> dict[str, Any]:
-    actions = load_pending_actions(project_key)
-    found = None
-    for item in actions:
-        if item.get("id") == action_id:
-            item["status"] = status
-            item["completed_at"] = utc_now()
-            if note:
-                item["result_note"] = note
-            found = item
-            break
-    if found is None:
-        raise KeyError(f"Action not found: {action_id}")
-    save_pending_actions(project_key, actions)
-    return found
+    with model_dispatch.runtime_lock(project_key):
+        actions = load_pending_actions(project_key)
+        found = None
+        for item in actions:
+            if item.get("id") == action_id:
+                item["status"] = status
+                item["completed_at"] = utc_now()
+                if note:
+                    item["result_note"] = note
+                found = item
+                break
+        if found is None:
+            raise KeyError(f"Action not found: {action_id}")
+        save_pending_actions(project_key, actions)
+        return found
 
 
 def update_heartbeat(
@@ -870,60 +891,98 @@ def update_heartbeat(
     branch: str = "",
     worktree: str = "",
     archive_previous: bool = False,
+    active_model: dict[str, str] | None = None,
+    executed_model: str = "",
+    action_id: str = "",
+    attempt_id: str = "",
 ) -> dict[str, Any]:
     cfg = load_team_config(project_root)
     pkey = cfg["project_key"]
-    st = load_runtime_state(pkey)
-    cur = copy.deepcopy(st["roles"].get(role_id, {}))
-    archived = list(cur.get("archived_threads", []))
+    with model_dispatch.runtime_lock(pkey):
+        st = load_runtime_state(pkey)
+        cur = copy.deepcopy(st["roles"].get(role_id, {}))
+        archived = list(cur.get("archived_threads", []))
 
-    prev_tid = cur.get("thread_id", "")
-    if archive_previous and prev_tid and prev_tid != thread_id:
-        archived.append(
-            {
-                "generation": cur.get("generation", 1),
-                "thread_id": prev_tid,
-                "thread_link": cur.get("thread_link", ""),
-                "archived_at": utc_now(),
-            }
-        )
+        prev_tid = cur.get("thread_id", "")
+        if active_model is not None:
+            active_model = model_policy.normalize_chain({"model_binding": active_model})[0]
+            if not thread_id or status != "active":
+                raise ValueError("实际模型回执需要现役 thread_id。")
+        if executed_model and not active_model:
+            raise ValueError("executed_model 需要同时指定 active_model。")
+        if action_id or attempt_id:
+            actions, job = model_dispatch.check_receipt(cfg, role_id, cur, action_id, attempt_id, thread_id, active_model)
+            if job["type"] == "recover_role":
+                if generation is not None and generation != cur.get("generation", 1):
+                    raise ValueError("现役线程切换模型不能改变代次。")
+            elif prev_tid:
+                archive_previous = True
+                expected = int(cur.get("generation", 1)) + 1
+                if generation is not None and generation != expected:
+                    raise ValueError("换班代次不连续。")
+                generation = expected
+        elif active_model and prev_tid and prev_tid != thread_id:
+            raise ValueError("现役线程已变化，切换线程需要绑定上岗或换班动作。")
+        prev_link = cur.get("thread_link", "")
+        if (thread_id and thread_id != prev_tid) or status in ("retired", "unassigned"):
+            cur.pop("active_model", None)
+            cur.pop("executed_model", None)
+        if thread_id and prev_tid and thread_id != prev_tid:
+            for field in ("item_count", "run_count", "compaction_count", "transcript_kb", "milestone_ready",
+                          "thread_link", "summary"):
+                cur.pop(field, None)
+        if active_model:
+            cur.update(active_model=active_model, executed_model=executed_model)
+        if archive_previous and thread_id and prev_tid and prev_tid != thread_id:
+            archived.append(
+                {
+                    "generation": cur.get("generation", 1),
+                    "thread_id": prev_tid,
+                    "thread_link": prev_link,
+                    "archived_at": utc_now(),
+                }
+            )
 
-    if thread_id:
-        cur["thread_id"] = thread_id
-    if thread_link:
-        cur["thread_link"] = thread_link
-    if generation is not None:
-        cur["generation"] = int(generation)
-    elif "generation" not in cur:
-        cur["generation"] = 1
-    if run_count is not None:
-        cur["run_count"] = int(run_count)
-    if item_count is not None:
-        cur["item_count"] = int(item_count)
-    if compaction_count is not None:
-        cur["compaction_count"] = max(0, int(compaction_count))
-    if transcript_file:
-        tf = Path(transcript_file).expanduser()
-        if tf.is_file():
-            cur["transcript_kb"] = max(1, round(tf.stat().st_size / 1024))
-    if transcript_kb is not None:
-        cur["transcript_kb"] = max(0, int(transcript_kb))
-    if milestone_ready is not None:
-        cur["milestone_ready"] = bool(milestone_ready)
-    if status:
-        cur["status"] = status
-    if summary:
-        cur["summary"] = summary
-    if branch:
-        cur["branch"] = branch
-    if worktree:
-        cur["worktree"] = worktree
-    cur["archived_threads"] = archived
-    cur["updated_at"] = utc_now()
+        if thread_id:
+            cur["thread_id"] = thread_id
+        if thread_link:
+            cur["thread_link"] = thread_link
+        if generation is not None:
+            cur["generation"] = int(generation)
+        elif "generation" not in cur:
+            cur["generation"] = 1
+        if run_count is not None:
+            cur["run_count"] = int(run_count)
+        if item_count is not None:
+            cur["item_count"] = int(item_count)
+        if compaction_count is not None:
+            cur["compaction_count"] = max(0, int(compaction_count))
+        if transcript_file:
+            tf = Path(transcript_file).expanduser()
+            if tf.is_file():
+                cur["transcript_kb"] = max(1, round(tf.stat().st_size / 1024))
+        if transcript_kb is not None:
+            cur["transcript_kb"] = max(0, int(transcript_kb))
+        if milestone_ready is not None:
+            cur["milestone_ready"] = bool(milestone_ready)
+        if status:
+            cur["status"] = status
+        if summary:
+            cur["summary"] = summary
+        if branch:
+            cur["branch"] = branch
+        if worktree:
+            cur["worktree"] = worktree
+        cur["archived_threads"] = archived
+        cur["updated_at"] = utc_now()
 
-    st["roles"][role_id] = cur
-    save_runtime_state(pkey, st)
-    return cur
+        st["roles"][role_id] = cur
+        save_runtime_state(pkey, st)
+        if action_id:
+            model_dispatch.finish_receipt(cfg, actions, job, thread_id)
+            if executed_model:
+                model_health.record_success(pkey, active_model)
+        return cur
 
 
 AUTOMATED_JOB_PATTERN = re.compile(
@@ -940,6 +999,8 @@ def is_automated_scheduled_prompt(text: str) -> bool:
 
 def route_request(project_root: str | Path, text: str) -> dict[str, Any]:
     cfg = load_team_config(project_root)
+    overrides = model_dispatch.local_models(cfg["project_key"])
+    cfg["roles"] = [model_dispatch.effective_role(r, overrides) for r in cfg["roles"]]
     st = load_runtime_state(cfg["project_key"])
     triage = cfg.get("triage", {})
     low = (text or "").lower()
@@ -1054,17 +1115,23 @@ def load_project_bundle(project_root: str | Path) -> dict[str, Any]:
     pending = load_pending_actions(pkey)
 
     enriched_roles = []
+    overrides = model_dispatch.local_models(pkey)
     for role in cfg.get("roles", []):
+        role = model_dispatch.effective_role(role, overrides)
         rt = st.get("roles", {}).get(role["role_id"], {})
         health = compute_health(role, rt)
         gen = int(rt.get("generation", 1) or 1)
         doc_p = role_doc_path(canonical, role["role_id"])
         enriched = copy.deepcopy(role)
+        enriched["model_binding"], *enriched["model_fallbacks"] = model_policy.normalize_chain(role)
         enriched["runtime"] = {
             "status": rt.get("status", "unassigned"),
             "generation": gen,
             "live_title": f"{role['display_name']} · G{gen}",
             "thread_id": rt.get("thread_id", ""),
+            "active_model": rt.get("active_model"),
+            "executed_model": rt.get("executed_model", ""),
+            "model_event": model_dispatch.last_event(pending, role["role_id"], rt.get("thread_id", "")),
             "thread_link": rt.get("thread_link", ""),
             "run_count": int(rt.get("run_count", 0) or 0),
             "item_count": int(rt.get("item_count", 0) or 0),
@@ -1107,6 +1174,9 @@ def load_project_bundle(project_root: str | Path) -> dict[str, Any]:
         "categories": ROLE_CATEGORIES,
         "context_tiers": CONTEXT_TIERS,
         "default_models": DEFAULT_MODELS,
+        "model_catalog": model_dispatch.load_catalog(pkey),
+        "model_health": model_health.summary(pkey),
+        "model_watch": model_watch.summary(pkey),
     }
 
 
@@ -1121,7 +1191,7 @@ def upsert_role(project_root: str | Path, role_data: dict[str, Any], *, is_new: 
     if idx is None:
         roles.append(norm)
     else:
-        roles[idx] = norm
+        roles[idx] = {**roles[idx], **norm}
     cfg["roles"] = roles
     save_team_config(canonical, cfg)
 
@@ -1138,6 +1208,8 @@ def delete_role(project_root: str | Path, role_id: str) -> bool:
     cfg["roles"] = [r for r in cfg.get("roles", []) if r["role_id"] != role_id]
     if len(cfg["roles"]) == before:
         return False
+    if role_id in model_dispatch.local_models(cfg["project_key"]):
+        model_dispatch.set_local_models(canonical, {role_id: None})
     save_team_config(canonical, cfg)
     return True
 
@@ -1246,12 +1318,13 @@ def set_role_starred(project_root: str | Path, *, role_id: str, starred: bool) -
     if not any(r["role_id"] == role_id for r in cfg.get("roles", [])):
         raise KeyError(f"Unknown role_id: {role_id}")
     pkey = cfg["project_key"]
-    st = load_runtime_state(pkey)
-    rt = dict(st.get("roles", {}).get(role_id, {}))
-    rt["starred"] = bool(starred)
-    st.setdefault("roles", {})[role_id] = rt
-    save_runtime_state(pkey, st)
-    return {"role_id": role_id, "starred": bool(starred)}
+    with model_dispatch.runtime_lock(pkey):
+        st = load_runtime_state(pkey)
+        rt = dict(st.get("roles", {}).get(role_id, {}))
+        rt["starred"] = bool(starred)
+        st.setdefault("roles", {})[role_id] = rt
+        save_runtime_state(pkey, st)
+        return {"role_id": role_id, "starred": bool(starred)}
 
 
 def ack_all_inbox_messages(project_root: str | Path, *, role_id: str | None = None) -> int:

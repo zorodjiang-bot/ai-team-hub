@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ai_team_hub import __version__, core, hooks, schedule_radar
+from ai_team_hub import __version__, core, hooks, model_dispatch, model_health, schedule_radar
 from ai_team_hub import tasks as task_engine
 from ai_team_hub import team_sync, worktree_radar
 
@@ -68,6 +68,14 @@ TOOLS: list[dict[str, Any]] = [
                 "branch": {"type": "string"},
                 "worktree": {"type": "string"},
                 "archive_previous": {"type": "boolean"},
+                "active_model": {
+                    "type": "object", "description": "Verified provider instance and model binding, not a planned model.",
+                    "properties": {"provider": {"type": "string"}, "model": {"type": "string"}, "effort": {"type": "string"}},
+                    "required": ["provider", "model"],
+                },
+                "executed_model": {"type": "string", "description": "Actual T3 recentRuns.executedModel if reported."},
+                "action_id": {"type": "string", "description": "Confirm a planned launch/handoff with its attempt_id and active_model."},
+                "attempt_id": {"type": "string"},
             },
             "required": ["role_id"],
         },
@@ -117,18 +125,28 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "team_handoff",
-        "description": "Read or update a role's compact handoff doc (`.ai-team/roles/<role_id>.md`), save a pre-compaction checkpoint, or enqueue a Web UI thread action.",
+        "description": "Handoff docs, checkpoints and role actions. Before launch/handoff sync_models from T3 providers, then model_plan(action_id). Only use ready modelSelection/clientRequestId. Report rejections via model_failure or confirm via team_heartbeat. No prompts are sent by Hub.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "project": {"type": "string"},
-                "action": {"type": "string", "enum": ["read_doc", "write_doc", "checkpoint", "queue_action"]},
-                "role_id": {"type": "string"},
+                "action": {"type": "string", "enum": ["read_doc", "write_doc", "checkpoint", "queue_action",
+                                                       "sync_models", "model_plan", "model_failure"]},
+                "role_id": {"type": "string", "description": "Required except for sync_models."},
+                "providers": {"type": "array", "items": {"type": "object"}, "description": "Combined T3 orchestrator_capabilities.providers for this project. Replaces the local snapshot."},
+                "action_id": {"type": "string", "description": "Pending action ID. Omit for a read-only model_plan preview."},
+                "attempt_id": {"type": "string", "description": "For model_failure on a pending action. Never invent one."},
+                "thread_id": {"type": "string", "description": "For a live model_failure, supply the registered thread, failed run and confirmed model instead of action/attempt IDs."},
+                "run_id": {"type": "string"},
+                "failed_model": {"type": "object", "description": "Verified active binding {provider,model,effort} for that run."},
+                "failure": {"type": "string", "enum": list(model_health.REJECTIONS) + list(model_dispatch.STOP_REASONS)},
+                "confirmed_not_started": {"type": "boolean", "description": "True only on definite pre-execution rejection; never after a tool call or unknown delivery."},
+                "retry_after": {"type": "integer", "minimum": 1, "description": "Provider retry delay in seconds."},
                 "content": {"type": "string", "description": "Markdown content for write_doc (keep <=200 lines)."},
                 "action_type": {"type": "string", "description": "For queue_action: launch_role|handoff_role|retire_role|rename_role."},
                 "note": {"type": "string"},
             },
-            "required": ["action", "role_id"],
+            "required": ["action"],
         },
     },
     {
@@ -206,6 +224,12 @@ def _compact_status(project: str, include_worktrees: bool = True) -> dict[str, A
                 "status": rt["status"],
                 "health": h["level"],
                 "tier": h["resolved_tier"],
+                "model_binding": r["model_binding"],
+                "model_scope": r["model_scope"],
+                "model_fallbacks": r["model_fallbacks"],
+                "active_model": rt["active_model"],
+                "executed_model": rt["executed_model"],
+                "model_event": rt["model_event"],
                 "items": rt["item_count"],
                 "runs": rt["run_count"],
                 "compactions": rt["compaction_count"],
@@ -222,6 +246,8 @@ def _compact_status(project: str, include_worktrees: bool = True) -> dict[str, A
         "project_root": bundle["project_root"],
         "triage_mode": bundle["config"].get("triage", {}).get("mode", "auto_forward"),
         "summary": bundle["summary"],
+        "model_health": bundle["model_health"],
+        "model_watch": bundle["model_watch"],
         "task_summary": tinfo["summary"],
         "schedule_summary": sched["summary"],
         "contract_count": len(contracts),
@@ -282,6 +308,10 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
             branch=str(args.get("branch", "")),
             worktree=str(args.get("worktree", "")),
             archive_previous=bool(args.get("archive_previous", False)),
+            active_model=args.get("active_model"),
+            executed_model=args.get("executed_model", ""),
+            action_id=args.get("action_id", ""),
+            attempt_id=args.get("attempt_id", ""),
         )
         bundle = core.load_project_bundle(project)
         role_view = next((r for r in bundle["roles"] if r["role_id"] == args["role_id"]), None)
@@ -337,9 +367,22 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
 
     if name == "team_handoff":
         act = str(args["action"]).lower()
-        rid = str(args["role_id"])
         canonical = core.resolve_canonical_root(project)
         cfg = core.load_team_config(canonical)
+        if act == "sync_models":
+            return model_dispatch.sync_models(cfg["project_key"], args.get("providers"))
+        rid = str(args["role_id"])
+        if act == "model_plan":
+            return model_dispatch.plan_model(canonical, rid, action_id=args.get("action_id", ""))
+        if act == "model_failure":
+            if not args.get("failure") or (args.get("action_id") and not args.get("attempt_id")):
+                raise ValueError("model_failure requires failure and either an action/attempt or a live thread/run.")
+            return model_dispatch.plan_model(
+                canonical, rid, action_id=args.get("action_id", ""), attempt_id=args.get("attempt_id", ""),
+                thread_id=args.get("thread_id", ""), run_id=args.get("run_id", ""), failed_model=args.get("failed_model"),
+                failure=args["failure"], confirmed_not_started=args.get("confirmed_not_started", False),
+                retry_after=args.get("retry_after"),
+            )
         if act == "read_doc":
             doc_p = core.role_doc_path(canonical, rid)
             return {"role_id": rid, "path": doc_p.as_posix(), "content": doc_p.read_text(encoding="utf-8") if doc_p.is_file() else ""}
@@ -357,6 +400,7 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
         if act == "queue_action":
             item = core.enqueue_action(
                 cfg["project_key"],
+                config=cfg,
                 action_type=str(args.get("action_type", "handoff_role")),
                 role_id=rid,
                 note=str(args.get("note", "")),
