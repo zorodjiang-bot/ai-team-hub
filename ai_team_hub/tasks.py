@@ -363,7 +363,47 @@ def transition_task(
                     evidence=target.get("evidence", ""),
                 )
 
-    return {"task": after_by_id[tid], "newly_unblocked": newly_unblocked}
+    # Requester receipts and downstream unlocks describe different tasks, even for the same role.
+    notify_requester = None
+    requester = target.get("created_by")
+    if (
+        act in ("complete", "block")
+        and requester
+        and requester != target["owner_role"]
+        and any(role["role_id"] == requester for role in cfg.get("roles", []))
+    ):
+        label = "已完成" if act == "complete" else "已阻塞"
+        # Reopened tasks retain earlier notes and evidence. Report only this transition's inputs.
+        message = core.send_inbox_message(
+            project_root,
+            to_role=requester,
+            from_role=target["owner_role"],
+            kind="task_completed" if act == "complete" else "task_blocked",
+            subject=f"任务{label}：{tid} {target['title']}",
+            body=f"状态：{label}（{target['status']}）\n说明：{str(note or '').strip() or '本次未提供'}",
+            evidence=evidence,
+        )
+        warning = ""
+        try:
+            runtime = core.load_runtime_state(pkey)["roles"].get(requester, {})
+            if runtime.get("status") != "active":
+                runtime = {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            # The task and inbox are already persisted. A broken binding must not invite a retry.
+            runtime = {}
+            warning = f"任务和站内信已保存，state.json 读取失败（{type(exc).__name__}），请核实线程，勿重复提交。"
+        notify_requester = {
+            "role_id": requester,
+            "thread_id": runtime.get("thread_id") or "",
+            "thread_link": runtime.get("thread_link") or "",
+            "inbox_message_id": message["id"],
+            "action_required": warning + (
+                "如对方通过 T3 线程派单且未明示免回传，请先用 t3_thread_read 核态，"
+                "再用 t3_thread_send（空闲 auto，运行中 queue）唤醒对方，首行标注 [回执/无需回复]。"
+            ),
+        }
+
+    return {"task": after_by_id[tid], "newly_unblocked": newly_unblocked, "notify_requester": notify_requester}
 
 
 def delete_task(project_root: str | Path, task_id: str, *, force: bool = False) -> bool:

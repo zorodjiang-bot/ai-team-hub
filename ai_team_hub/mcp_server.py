@@ -97,7 +97,10 @@ TOOLS: list[dict[str, Any]] = [
                 "description": {"type": "string"},
                 "priority": {"type": "string", "enum": ["P0", "P1", "P2"]},
                 "blocked_by": {"type": "array", "items": {"type": "string"}},
-                "actor": {"type": "string"},
+                "actor": {
+                    "type": "string",
+                    "description": "On create, pass your role_id to receive completion and block receipts in your inbox.",
+                },
                 "evidence": {"type": "string"},
                 "note": {"type": "string"},
             },

@@ -159,6 +159,85 @@ class TestAITeamHubV21(unittest.TestCase):
         self.assertEqual(len(unread), 1)
         self.assertIn(t2["id"], unread[0]["subject"])
 
+    def test_task_receipts_follow_requester_handoff_and_keep_unlock_separate(self) -> None:
+        from ai_team_hub import tasks
+
+        project = self.proj_dir
+        key = self.core.init_project_team(project, name="Review", template="quant-research")["project_key"]
+        requester = "strategy-lead"
+        self.core.update_heartbeat(project, role_id=requester, thread_id="old", thread_link="old-link")
+        check = tasks.create_task(project, title="核对报告", owner_role="data-lead", created_by=requester)
+        downstream = tasks.create_task(project, title="发布报告", owner_role=requester, blocked_by=[check["id"]])
+        self.core.update_heartbeat(project, role_id=requester, thread_id="new", thread_link="new-link")
+        result = tasks.transition_task(project, check["id"], action="complete", note="复核通过", evidence="test.log")
+
+        self.assertEqual(result["task"]["status"], "done")
+        self.assertEqual([t["id"] for t in result["newly_unblocked"]], [downstream["id"]])
+        messages = self.core.load_inbox(key, requester, unread_only=True)
+        self.assertCountEqual([m["kind"] for m in messages], ["task_completed", "task_unblocked"])
+        receipt = next(m for m in messages if m["kind"] == "task_completed")
+        self.assertIn(check["id"], receipt["subject"])
+        self.assertIn(check["title"], receipt["subject"])
+        self.assertIn("复核通过", receipt["body"])
+        self.assertEqual(receipt["from_role"], "data-lead")
+        self.assertEqual(receipt["evidence"], "test.log")
+        notify = result["notify_requester"]
+        self.assertEqual(notify["role_id"], requester)
+        self.assertEqual(notify["inbox_message_id"], receipt["id"])
+        self.assertEqual((notify["thread_id"], notify["thread_link"]), ("new", "new-link"))
+
+    def test_task_receipt_without_active_thread_does_not_reuse_old_fail_evidence(self) -> None:
+        from ai_team_hub import tasks
+
+        project = self.proj_dir
+        key = self.core.init_project_team(project, name="Review", template="quant-research")["project_key"]
+        requester = "strategy-lead"
+        check = tasks.create_task(project, title="检查", owner_role="data-lead", created_by=requester)
+        blocked = tasks.transition_task(project, check["id"], action="block", note="FAIL", evidence="failed.log")
+        self.core.update_heartbeat(project, role_id=requester, thread_id="old", thread_link="old-link")
+        self.core.update_heartbeat(project, role_id=requester, status="retired")
+        tasks.transition_task(project, check["id"], action="reopen")
+        done = tasks.transition_task(project, check["id"], action="complete")
+        messages = self.core.load_inbox(key, requester, unread_only=True)
+        self.assertEqual([m["kind"] for m in messages], ["task_blocked", "task_completed"])
+        for result, message in zip((blocked, done), messages):
+            notify = result["notify_requester"]
+            self.assertEqual((notify["thread_id"], notify["thread_link"]), ("", ""))
+            self.assertEqual(notify["inbox_message_id"], message["id"])
+        self.assertIn("FAIL", messages[0]["body"])
+        self.assertEqual(messages[0]["evidence"], "failed.log")
+        self.assertNotIn("FAIL", messages[1]["body"])
+        self.assertEqual(messages[1]["evidence"], "")
+
+    def test_task_receipt_reports_broken_runtime_without_losing_inbox_id(self) -> None:
+        from ai_team_hub import tasks
+
+        project = self.proj_dir
+        key = self.core.init_project_team(project, name="Review", template="quant-research")["project_key"]
+        task = tasks.create_task(project, title="验收", owner_role="data-lead", created_by="strategy-lead")
+        self.core.state_path(key).write_text("{", encoding="utf-8")
+        result = tasks.transition_task(project, task["id"], action="block", note="尚缺报告")
+        self.assertEqual(result["task"]["status"], "blocked")
+        receipt = result["notify_requester"]
+        self.assertIn("state.json", receipt["action_required"])
+        self.assertEqual((receipt["thread_id"], receipt["thread_link"]), ("", ""))
+        self.assertEqual([m["id"] for m in self.core.load_inbox(key, "strategy-lead")], [receipt["inbox_message_id"]])
+
+    def test_task_receipt_excludes_non_role_self_and_unrelated_actions(self) -> None:
+        from ai_team_hub import tasks
+
+        project = self.proj_dir
+        key = self.core.init_project_team(project, name="Review", template="quant-research")["project_key"]
+        for requester in ("data-lead", "user", "agent", "", "unknown-role", "strategy-lead"):
+            task = tasks.create_task(project, title="检查", owner_role="data-lead", created_by=requester)
+            actions = ("claim", "update_deps", "cancel", "reopen") if requester == "strategy-lead" else ("block", "complete")
+            for action in actions:
+                with self.subTest(requester=requester, action=action):
+                    out = tasks.transition_task(project, task["id"], action=action)
+                    self.assertIn("notify_requester", out)
+                    self.assertIsNone(out["notify_requester"])
+        self.assertEqual(self.core.list_all_inboxes(key), [])
+
     def test_compaction_hooks_recovery_and_non_team_silent_noop(self) -> None:
         from ai_team_hub import hooks, team_sync
         from ai_team_hub import tasks as task_engine
@@ -391,6 +470,26 @@ class TestAITeamHubV21(unittest.TestCase):
             ask_payload = json.loads(r_ask["result"]["content"][0]["text"])
             self.assertTrue(ask_payload["ok"])
             self.assertEqual(ask_payload["ticket"]["to_peer"], "bob")
+
+            def task_call(req_id, **args):
+                reply = _rpc({
+                    "jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+                    "params": {"name": "team_tasks", "arguments": {"project": str(self.proj_dir), **args}},
+                })["result"]
+                self.assertFalse(reply["isError"], reply)
+                return json.loads(reply["content"][0]["text"])
+
+            self.core.update_heartbeat(self.proj_dir, role_id="strategy-lead", thread_id="requester")
+            task = task_call(6, action="create", title="验收", role_id="data-lead", actor="strategy-lead")["task"]
+            blocked = task_call(7, action="block", task_id=task["id"], actor="data-lead", note="FAIL", evidence="log")
+            self.assertEqual(blocked["task"]["status"], "blocked")
+            self.assertEqual(blocked["newly_unblocked"], [])
+            self.assertIn("notify_requester", blocked)
+            hint = blocked["notify_requester"]
+            self.assertEqual(hint["thread_id"], "requester")
+            self.assertRegex(hint["inbox_message_id"], "^M-")
+            for token in ("免回传", "t3_thread_read", "t3_thread_send", "[回执/无需回复]"):
+                self.assertIn(token, hint["action_required"])
         finally:
             proc.stdin.close()
             proc.stdout.close()
