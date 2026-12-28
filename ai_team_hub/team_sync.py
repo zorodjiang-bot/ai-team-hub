@@ -243,13 +243,18 @@ def contract_impact(
 ) -> dict[str, Any]:
     """Share configuration across worktrees, but inspect the caller's checkout."""
     cfg = core.load_team_config(project_root)
-    if changed_paths is not None:
+    explicit_paths = changed_paths is not None
+    if explicit_paths:
         if base is not None or head is not None:
             raise ValueError("changed_paths cannot be combined with base or head")
     else:
         diff = impact_git.changed_files(project_root, base=base, head=head)
         changed_paths, base, head = diff["changed_paths"], diff["base"], diff["head"]
-    report = impact.preview(cfg["roles"], load_contracts(cfg["project_key"]), changed_paths)
+    key = cfg["project_key"]
+    report = impact.preview(
+        cfg["roles"], load_contracts(key), changed_paths,
+        runtime_roles=core.load_runtime_state(key).get("roles", {}), explicit_paths=explicit_paths,
+    )
     return {"base": base, "head": head, **report}
 
 

@@ -179,6 +179,10 @@ ai-team-hub contract impact --project . --base main --head HEAD
 - MCP exposes `team_sync(action="upsert_contract", name=..., role_id=..., watched_paths=[...], impacted_roles=[...])` and `team_sync(action="impact", changed_paths=[...])` or `base` / `head`. An explicit empty path list means no files. Only agreed contracts contribute downstream roles. Matching drafts produce warnings and deprecated records are ignored.
 - Review `direct_roles` and `ownership`, then `contracts` and `impacted_roles`. Investigate `unowned_paths` and `warnings`, including missing mappings. An empty match is not clearance. Complete the five fields in `review` with evidence for contracts, runtime, tests, docs and rollback. See [ship-clean](ai_team_hub/skills/ship-clean/SKILL.md).
 
+Ownership uses the current roster and local role status, even for historical commits. Disabled and retired roles cannot cover a file. The report preserves declared downstream IDs and flags inactive roles. It also warns if a contract owner would miss a matched file when reviewed on its own. For explicit file lists, a near miss in case or a missing directory slash can produce a hint. Only exact rule matches count.
+
+If an existing MCP connection omits `impact`, start a fresh `ai-team-hub mcp` connection and check the `team_sync` actions in `tools/list`. The CLI works independently of the older connection.
+
 The installer updates `team-os` and adds missing `ship-clean` and [text-debt](ai_team_hub/skills/text-debt/SKILL.md) skills. If any target has a conflicting copy of either optional skill, that skill is skipped everywhere with a warning. The [global rules template](ai_team_hub/global-constitution.md) is bundled for manual review only.
 
 ## Essential Commands

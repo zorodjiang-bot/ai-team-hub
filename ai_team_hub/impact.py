@@ -48,21 +48,48 @@ def _matches(pattern: str, path: str) -> bool:
     return len(parts) in positions
 
 
-def preview(roles: list[dict], contracts: list[dict], changed_paths: list[str]) -> dict:
+def preview(
+    roles: list[dict], contracts: list[dict], changed_paths: list[str], *,
+    runtime_roles: dict[str, dict] | None = None, explicit_paths: bool = False,
+) -> dict:
     changed = sorted(paths(changed_paths, "changed_paths"))
     known = {role["role_id"] for role in roles}
+    runtime_roles = runtime_roles or {}
+    inactive = {}
     warnings = []
 
-    def matches(record, field):
+    def matches(record, field, label):
         patterns = paths(record.get(field, []), field)
-        return [p for p in changed if any(_matches(pattern, p) for pattern in patterns)]
+        matched = []
+        for path in changed:
+            if any(_matches(pattern, path) for pattern in patterns):
+                matched.append(path)
+            elif explicit_paths:
+                # Hand-typed names can have typos. Git names are authoritative.
+                folded = path.casefold()
+                for pattern in patterns:
+                    rule = pattern.casefold()
+                    if _matches(rule, folded) or (rule.endswith("/") and _matches(rule, folded + "/")):
+                        warnings.append(
+                            f"{label}: {path!r} did not match {field} rule {pattern!r}; "
+                            "check case and trailing slash."
+                        )
+                        break
+        return matched
 
     ownership = {}
     unowned = set(changed)
     for role in roles:
-        owned = matches(role, "owned_paths")
-        if owned:
-            ownership[role["role_id"]] = owned
+        rid = role["role_id"]
+        if not role.get("enabled", True):
+            inactive[rid] = "disabled"
+        elif runtime_roles.get(rid, {}).get("status") == "retired":
+            inactive[rid] = "retired"
+        owned = matches(role, "owned_paths", rid)
+        if owned and rid in inactive:
+            warnings.append(f"{rid} is {inactive[rid]}; ignored ownership of {len(owned)} matched paths.")
+        elif owned:
+            ownership[rid] = owned
             unowned.difference_update(owned)
 
     hits = []
@@ -77,20 +104,34 @@ def preview(roles: list[dict], contracts: list[dict], changed_paths: list[str]) 
         if not c.get("watched_paths"):
             warnings.append(f"{cid}: no watched_paths; check manually.")
             continue
-        matched = matches(c, "watched_paths")
+        matched = matches(c, "watched_paths", cid)
         if not matched:
             continue
         if status != "agreed":
             warnings.append(f"{cid}: matched {status} contract; review separately.")
             continue
         targets = role_ids(c.get("impacted_roles", []))
-        if c["owner_role"] not in known:
-            warnings.append(f"{cid}: unknown owner_role: {c['owner_role']}")
+        owner = c["owner_role"]
+        if owner not in known:
+            warnings.append(f"{cid}: unknown owner_role: {owner}")
+        elif owner in inactive:
+            warnings.append(f"{cid}: owner_role {owner} is {inactive[owner]}; confirm a replacement.")
+        elif owner not in targets:
+            # A different file in this diff can make the owner appear in direct_roles.
+            missing = sorted(set(matched).difference(ownership.get(owner, ())))
+            if missing:
+                warnings.append(
+                    f"{cid}: {owner} is neither a direct owner nor in impacted_roles for "
+                    f"{missing[0]} ({len(missing)} matched paths without this owner)."
+                )
         if not targets:
             warnings.append(f"{cid}: no impacted_roles; confirm downstream manually.")
         unknown = sorted(set(targets) - known)
         if unknown:
             warnings.append(f"{cid}: unknown impacted_roles: {', '.join(unknown)}")
+        for rid in targets:
+            if rid in inactive:
+                warnings.append(f"{cid}: impacted role {rid} is {inactive[rid]}; confirm a replacement.")
         downstream.update(targets)
         hits.append({
             "id": cid, "name": c["name"], "version": c.get("version", ""),

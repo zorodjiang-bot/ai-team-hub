@@ -31,6 +31,53 @@ class ContractImpactTests(unittest.TestCase):
     def preview(self, *paths):
         return team_sync.contract_impact(self.root, changed_paths=list(paths))
 
+    def test_retired_owner_no_longer_masks_gaps_and_can_return(self):
+        self.save(watched_paths=["data/"], impacted_roles=["qa-verifier"])
+        rt = core.load_runtime_state(self.key)
+        rt["roles"]["data-lead"] = {"status": "retired"}
+        core.save_runtime_state(self.key, rt)
+        r = self.preview("data/source.py")
+        self.assertEqual(r["direct_roles"], [])
+        self.assertEqual(r["ownership"], {})
+        self.assertEqual(r["unowned_paths"], ["data/source.py"])
+        self.assertEqual(r["impacted_roles"], ["qa-verifier"])
+        self.assertIn("retired", str(r["warnings"]))
+        self.assertIn("data-lead", str(r["warnings"]))
+        self.assertEqual(self.preview("tests/source.py")["warnings"], [])
+        rt["roles"]["data-lead"]["status"] = "active"
+        core.save_runtime_state(self.key, rt)
+        self.assertEqual(self.preview("data/source.py")["direct_roles"], ["data-lead"])
+
+    def test_disabled_role_does_not_mask_shared_or_vacant_ownership(self):
+        roles = [
+            {"role_id": "old", "enabled": False, "owned_paths": ["src/", "legacy/"]},
+            {"role_id": "current", "auto_triage_target": False, "owned_paths": ["src/"]},
+        ]
+        r = impact.preview(roles, [], ["src/main", "legacy/main"])
+        self.assertEqual(r["direct_roles"], ["current"])
+        self.assertEqual(r["unowned_paths"], ["legacy/main"])
+        self.assertTrue(any("old" in w and "disabled" in w for w in r["warnings"]))
+
+    def test_inactive_contract_roles_are_flagged_even_without_matching_ownership(self):
+        c = self.save(watched_paths=["api/"], impacted_roles=["qa-verifier"])
+        rt = core.load_runtime_state(self.key)
+        rt["roles"].update({"data-lead": {"status": "retired"}, "qa-verifier": {"status": "retired"}})
+        core.save_runtime_state(self.key, rt)
+        r = self.preview("api/input")
+        self.assertEqual(r["contracts"][0]["impacted_roles"], ["qa-verifier"])
+        for role in ("data-lead", "qa-verifier"):
+            self.assertTrue(any(c["id"] in w and role in w and "retired" in w for w in r["warnings"]))
+
+    def test_owner_gap_is_checked_per_contract_and_path_not_for_the_whole_diff(self):
+        c = self.save(watched_paths=["api/", "data/"], impacted_roles=["qa-verifier"])
+        other = self.save("other", watched_paths=["api/"], impacted_roles=["data-lead"])
+        r = self.preview("api/schema", "data/source")
+        self.assertEqual(r["direct_roles"], ["data-lead"])
+        self.assertTrue(any(c["id"] in w and "data-lead" in w and "api/schema" in w for w in r["warnings"]))
+        self.assertNotIn(other["id"], str(r["warnings"]))
+        self.assertNotIn("data/source", str(r["warnings"]))
+        self.assertEqual(self.preview("data/source")["warnings"], [])
+
     def test_upstream_only_diff_still_requires_downstream_review(self):
         c = self.save(watched_paths=[r".\data\**\*.json", "data/**/*.json", "config/"],
                       impacted_roles=["qa-verifier", "strategy-lead", "qa-verifier"])
@@ -57,6 +104,35 @@ class ContractImpactTests(unittest.TestCase):
         self.assertEqual(r["direct_roles"], ["data-lead", "qa-verifier"])
         hits = self.preview("data/b.py", "tests/case1.txt", "config/a.yml")["contracts"]
         self.assertEqual(len(hits[0]["matched_paths"]), 3)
+
+    def test_explicit_wrong_case_suggests_rule_without_conflating_distinct_files(self):
+        c = self.save(watched_paths=["data/**/Report.py"], impacted_roles=["qa-verifier"])
+        r = self.preview(r"Data\day\report.py")
+        self.assertEqual(r["contracts"], [])
+        self.assertEqual(r["direct_roles"], [])
+        self.assertTrue(any("data-lead" in w and "data/" in w for w in r["warnings"]))
+        self.assertTrue(any(c["id"] in w and "data/**/Report.py" in w for w in r["warnings"]))
+        self.assertEqual(self.preview("data/day/Report.py")["warnings"], [])
+        self.assertEqual(self.preview("data/day/other.py")["warnings"], [])
+
+    def test_explicit_directory_missing_slash_gets_hint_not_an_implicit_match(self):
+        c = self.save(watched_paths=["data/vendor/"], impacted_roles=["qa-verifier"])
+        r = self.preview("data/vendor")
+        self.assertEqual(r["contracts"], [])
+        self.assertTrue(any(c["id"] in w and "data/vendor/" in w for w in r["warnings"]))
+        self.assertEqual(self.preview("data/vendor/")["impacted_roles"], ["qa-verifier"])
+        self.assertEqual(self.preview("data/vendor2")["warnings"], [])
+
+    def test_git_paths_do_not_get_manual_typo_hints(self):
+        self.save(watched_paths=["data/vendor/", "data/File.py"], impacted_roles=["qa-verifier"])
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True, capture_output=True)
+        (self.root / "data").mkdir()
+        (self.root / "data" / "vendor").touch()
+        (self.root / "data" / "file.py").touch()
+        r = team_sync.contract_impact(self.root)
+        self.assertEqual(r["warnings"], [])
+        self.assertEqual(r["contracts"], [])
+        self.assertIn("data/vendor", r["changed_paths"])
 
     def test_shared_file_combines_all_owners_and_contracts_without_self_exclusion(self):
         roles = [{"role_id": "alpha", "owned_paths": ["src/*.py"]},

@@ -179,6 +179,10 @@ ai-team-hub contract impact --project . --base main --head HEAD
 - MCP 用 `team_sync(action="upsert_contract", name=..., role_id=..., watched_paths=[...], impacted_roles=[...])` 登记，用 `team_sync(action="impact", changed_paths=[...])` 预览，也可改传 `base` 和 `head`。显式空清单表示没有文件。仅已约定契约计入下游，命中草案会提示，已废弃契约不参与。
 - 先看 `direct_roles` 和 `ownership` 确认改到谁的文件，再看 `contracts` 和 `impacted_roles` 查下游。逐一核查 `unowned_paths` 和 `warnings` 中的配置缺口。没有命中不代表没有影响。按 [ship-clean](ai_team_hub/skills/ship-clean/SKILL.md) 填写 `review` 中的契约、运行、测试、文档、回滚五项证据。
 
+历史提交也按当前编制和本机岗位状态检查。禁用、已退役岗位不计入直接归属。下游名单保留契约声明，失效岗位会触发告警。若单独修改某个命中文件时，契约负责人既不直接负责该文件，也未列为下游，报告会提示缺口。手填路径大小写不符或目录缺少尾部斜杠时会给出相近规则提示，只有准确匹配才计入结果。
+
+旧 MCP 连接若缺少 `impact`，可新建 `ai-team-hub mcp` 连接，用 `tools/list` 核对 `team_sync` 的动作列表。也可直接使用 CLI，无需中断在岗会话。
+
 ## 常用命令与验证
 
 ```bash
