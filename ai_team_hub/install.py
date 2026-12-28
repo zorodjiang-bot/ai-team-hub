@@ -2,7 +2,7 @@
 """Cross-platform zero-dependency installer for AI Team Hub (Team OS).
 
 Safely installs:
-1. Bundled `team-os` Skill into all detected Coding Agents (Codex, OpenCode, Claude, Antigravity, T3).
+1. Bundled `team-os` and missing `ship-clean` / `text-debt` skills into all detected Coding Agents.
 2. Non-destructive marker-bounded trigger block in global rule files.
 3. Optional (`--with-hooks` / `--all`): Claude Code (`~/.claude/settings.json`) & Codex (`~/.codex/hooks.json`) compaction recovery hooks (deep-merged without clobbering existing hooks).
 4. Optional (`--with-mcp` / `--all`): Codex (`~/.codex/config.toml`) & OpenCode (`~/.config/opencode/opencode.json`) MCP Server registration (non-destructive marker block / JSON key merge).
@@ -23,6 +23,7 @@ from ai_team_hub import core, hooks
 PKG_DIR = Path(__file__).resolve().parent
 REPO_ROOT = Path(sys.executable).resolve().parent if core.is_frozen() else (PKG_DIR.parent if (PKG_DIR.parent / "cli.py").is_file() else PKG_DIR)
 BUNDLED_SKILL = core.resource_path("skills", "team-os")
+REVIEW_SKILLS = ("ship-clean", "text-debt")
 
 MARKER_START = "<!-- team-os-trigger:start -->"
 MARKER_END = "<!-- team-os-trigger:end -->"
@@ -178,6 +179,30 @@ def mount_mcp_configs(user_home: Path, cfgs: dict[str, Any], *, dry_run: bool = 
     return results
 
 
+def _install_review_skill(source: Path, targets: list[tuple[str, Path]], *, dry_run: bool) -> None:
+    # Check every client first so a personal copy never leads to a mixed rollout.
+    bundled = (source / "SKILL.md").read_bytes()
+    destinations = [(label, root / source.name) for label, root in targets]
+    conflicts = []
+    for _, dest in destinations:
+        entry = dest / "SKILL.md"
+        if dest.exists() or dest.is_symlink():
+            if not entry.is_file() or entry.read_bytes() != bundled:
+                conflicts.append(str(dest))
+    if conflicts:
+        print(f"WARNING: skipping {source.name} on all targets. Existing skill conflicts: "
+              f"{', '.join(conflicts)}", file=sys.stderr)
+        return
+
+    for label, dest in destinations:
+        exists = dest.exists()
+        print(f"  [SKILL] {label:24s} -> {dest} ({'unchanged' if exists else 'new'})")
+        if not dry_run and not exists:
+            dest.mkdir(parents=True)
+            with (dest / "SKILL.md").open("xb") as f:
+                f.write(bundled)
+
+
 def install(
     *,
     home: Path | None = None,
@@ -186,9 +211,11 @@ def install(
     with_mcp: bool = False,
     dry_run: bool = False,
 ) -> int:
-    if not (BUNDLED_SKILL / "SKILL.md").is_file():
-        print(f"ERROR: bundled skill missing at {BUNDLED_SKILL}", file=sys.stderr)
-        return 1
+    review_sources = [BUNDLED_SKILL.with_name(name) for name in REVIEW_SKILLS]
+    for source in [BUNDLED_SKILL, *review_sources]:
+        if not (source / "SKILL.md").is_file():
+            print(f"ERROR: bundled skill missing at {source}", file=sys.stderr)
+            return 1
 
     user_home = (home or Path.home()).expanduser().resolve()
     rule_targets, skill_targets = discover_agent_targets(user_home)
@@ -207,6 +234,10 @@ def install(
             if dest.exists():
                 shutil.rmtree(dest)
             shutil.copytree(BUNDLED_SKILL, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+
+    print("\n=== Installing missing review skills ===")
+    for source in review_sources:
+        _install_review_skill(source, skill_targets, dry_run=dry_run)
 
     if with_rules:
         print("\n=== 2. Upserting non-destructive Team OS trigger in global rules ===")
@@ -248,7 +279,7 @@ def install(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Install AI Team Hub (Team OS) skill, global rules, compaction hooks & MCP configs safely.")
     parser.add_argument("--home", default=None, help="Override home directory (useful for testing)")
-    parser.add_argument("--no-rules", action="store_true", help="Install only the team-os skill without touching global rule files")
+    parser.add_argument("--no-rules", action="store_true", help="Install skills without touching global rule files")
     parser.add_argument("--with-hooks", action="store_true", help="Safely mount PreCompact & SessionStart hooks into Claude Code / Codex")
     parser.add_argument("--with-mcp", action="store_true", help="Safely mount ai-team-hub MCP server into Codex / OpenCode")
     parser.add_argument("--all", action="store_true", help="Install skills, rules, compaction hooks, and MCP configs together")

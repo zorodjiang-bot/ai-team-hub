@@ -57,7 +57,7 @@ python cli.py --help
 ### One-Command Setup for All Local Coding Agents
 
 ```bash
-# Non-destructively installs `team-os` skill + rule triggers + Claude/Codex hooks + Codex/OpenCode MCP
+# Installs Team OS, review skills, rule triggers, Claude/Codex hooks and Codex/OpenCode MCP
 team-hub-install --all
 # (or from source: python install.py --all)
 ```
@@ -162,6 +162,24 @@ refs/ai-team/peers/<slug>             # Per-peer Git orphan refs for conflict-fr
 ```
 
 ---
+
+## Check downstream impact before review
+
+In a project initialized with `fullstack-app`, register the exact downstream role IDs once. A backend-only edit will then remind the reviewer to check the frontend and QA.
+
+```sh
+ai-team-hub contract set --project . --name "Billing API" --owner backend-dev --version v2 --watch "api/billing/" --watch "schemas/**/invoice.json" --impact-role frontend-dev --impact-role qa-verifier
+ai-team-hub contract impact --project . --path api/billing/checkout.py
+ai-team-hub contract impact --project .
+ai-team-hub contract impact --project . --base main --head HEAD
+```
+
+- Pick one input. Repeat `--path` for an explicit list. With no paths or commits, inspect staged, unstaged and non-ignored untracked files in the specified checkout. A lone `--base` compares the final worktree to that commit. Two refs compare the exact endpoints, excluding local edits. Renames include both paths. No fetch or notification is sent. Keep private filenames out of shared reports.
+- Use case-sensitive, repository-relative paths. A trailing slash watches a directory tree, `*` and `?` match within a component, and `**` spans zero or more directories. Both role `owned_paths` and contract `watched_paths` follow these rules. Omitted watch or role lists survive edits. To clear them, use `--clear-watches` or `--clear-impact-roles`. Existing `consumers` are descriptive only.
+- MCP exposes `team_sync(action="upsert_contract", name=..., role_id=..., watched_paths=[...], impacted_roles=[...])` and `team_sync(action="impact", changed_paths=[...])` or `base` / `head`. An explicit empty path list means no files. Only agreed contracts contribute downstream roles. Matching drafts produce warnings and deprecated records are ignored.
+- Review `direct_roles` and `ownership`, then `contracts` and `impacted_roles`. Investigate `unowned_paths` and `warnings`, including missing mappings. An empty match is not clearance. Complete the five fields in `review` with evidence for contracts, runtime, tests, docs and rollback. See [ship-clean](ai_team_hub/skills/ship-clean/SKILL.md).
+
+The installer updates `team-os` and adds missing `ship-clean` and [text-debt](ai_team_hub/skills/text-debt/SKILL.md) skills. If any target has a conflicting copy of either optional skill, that skill is skipped everywhere with a warning. The [global rules template](ai_team_hub/global-constitution.md) is bundled for manual review only.
 
 ## Essential Commands
 

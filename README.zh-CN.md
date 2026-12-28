@@ -74,7 +74,7 @@ team-hub-install --all
 ```
 
 会自动完成：
-- 安装 `team-os` Skill 到所有已检测到的客户端；
+- 更新 `team-os`，补齐缺失的 `ship-clean` 和 [text-debt](ai_team_hub/skills/text-debt/SKILL.md)。任一目标的同名可选技能有冲突时，所有目标跳过该技能并给出警告。[全局规则模板](ai_team_hub/global-constitution.md) 随包提供，需另行审核启用。
 - 用独立标记块无损追加入口规则（绝不覆盖同事已有规则）；
 - 自动把 `PreCompact` + `SessionStart` 压缩钩子安全合并到 `~/.claude/settings.json` / `~/.codex/hooks.json`（在非 Team OS 项目下静默无操作）；
 - 自动把 `ai-team-hub` MCP Server 无损注册到 `~/.codex/config.toml` / `~/.config/opencode/opencode.json`。
@@ -162,6 +162,22 @@ ai-team-hub sync peer --project . --url http://192.168.1.25:8765
 ```
 
 ---
+
+## 送审前查下游影响
+
+以 `quant-research` 模板为例。数据岗先登记契约，之后即使只改了上游文件，预览也会提示策略岗和测试岗需要复核。
+
+```sh
+ai-team-hub contract set --project . --name "行情5m契约" --owner data-lead --version v2 --watch "data/" --watch "schemas/**/bar.json" --impact-role strategy-lead --impact-role qa-verifier
+ai-team-hub contract impact --project . --path data/bars.py
+ai-team-hub contract impact --project .
+ai-team-hub contract impact --project . --base main --head HEAD
+```
+
+- 三种预览选一种。重复 `--path` 传完整文件清单。不指定时检查当前工作树的暂存、未暂存和未忽略的新文件。只传 `--base` 比较该提交与工作树最终内容，两个引用则直接比较两个提交，不含工作区修改。重命名检查新旧路径。预览不拉取远端、不发送通知，转发前排除本机私有文件名。
+- 岗位 `owned_paths` 与契约 `watched_paths` 都从仓库根目录匹配，区分大小写。目录以 `/` 结尾，`*` 和 `?` 限一层，独立的 `**` 可跨零到多层。旧客户端省略新字段会保留原值，`--clear-watches` 和 `--clear-impact-roles` 可分别清空。旧 `consumers` 只作说明，不自动转成岗位。
+- MCP 用 `team_sync(action="upsert_contract", name=..., role_id=..., watched_paths=[...], impacted_roles=[...])` 登记，用 `team_sync(action="impact", changed_paths=[...])` 预览，也可改传 `base` 和 `head`。显式空清单表示没有文件。仅已约定契约计入下游，命中草案会提示，已废弃契约不参与。
+- 先看 `direct_roles` 和 `ownership` 确认改到谁的文件，再看 `contracts` 和 `impacted_roles` 查下游。逐一核查 `unowned_paths` 和 `warnings` 中的配置缺口。没有命中不代表没有影响。按 [ship-clean](ai_team_hub/skills/ship-clean/SKILL.md) 填写 `review` 中的契约、运行、测试、文档、回滚五项证据。
 
 ## 常用命令与验证
 

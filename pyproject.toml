@@ -51,5 +51,8 @@ include = ["ai_team_hub*"]
 [tool.setuptools.package-data]
 ai_team_hub = [
   "ui/*",
+  "global-constitution.md",
   "skills/team-os/*.md",
+  "skills/ship-clean/SKILL.md",
+  "skills/text-debt/SKILL.md",
 ]
