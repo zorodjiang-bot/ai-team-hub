@@ -14,7 +14,10 @@ from ai_team_hub import tasks as task_engine
 
 
 def _print_json(data: object) -> None:
-    print(json.dumps(data, ensure_ascii=False, indent=2))
+    # Legacy Windows pipes may use an ANSI code page even in the frozen CLI.
+    # Escaped JSON works for both the native reader and a UTF-8 MCP client.
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    print(json.dumps(data, ensure_ascii=encoding.lower() not in ("utf-8", "utf8"), indent=2))
 
 
 def _read_optional_stdin_json() -> dict:

@@ -144,6 +144,15 @@ class ContractImpactTests(unittest.TestCase):
         cleared = mcp("list_contracts")["contracts"][0]
         self.assertEqual((cleared["watched_paths"], cleared["impacted_roles"]), ([], []))
 
+    def test_redirected_cli_json_round_trips_paths_on_legacy_windows_code_pages(self):
+        # Frozen Windows executables can use the ANSI code page for pipes.
+        data = self.preview("data/原始 文件.py", "tests/新样例.txt")
+        pipe = io.BytesIO()
+        with io.TextIOWrapper(pipe, encoding="cp936") as stream, contextlib.redirect_stdout(stream):
+            cli._print_json(data)
+            stream.flush()
+            self.assertEqual(json.loads(pipe.getvalue().decode("utf-8")), data)
+
     def test_linked_worktree_uses_shared_contracts_but_its_own_changes(self):
         def git(*args):
             subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
