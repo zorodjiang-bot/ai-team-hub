@@ -566,6 +566,13 @@ class TestAITeamHubV21(unittest.TestCase):
             st_c, c_res = _post(f"/api/projects/{pkey}/contracts", {"name": "Checkout API", "owner_role": "backend-dev", "version": "v2", "summary": "ok"})
             self.assertEqual(st_c, 201)
             self.assertEqual(c_res["contract"]["name"], "Checkout API")
+            fields = {"name": "Checkout API", "owner_role": "backend-dev", "version": "v2"}
+            _post(f"/api/projects/{pkey}/contracts", {
+                **fields, "watched_paths": ["api/"], "impacted_roles": ["frontend-dev"],
+            })
+            _, legacy = _post(f"/api/projects/{pkey}/contracts", fields)
+            self.assertEqual(legacy["contract"]["watched_paths"], ["api/"])
+            self.assertEqual(legacy["contract"]["impacted_roles"], ["frontend-dev"])
 
             # Simulate LAN colleague calling /sync/exchange with a new remote task
             remote_bundle = {

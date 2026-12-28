@@ -372,6 +372,8 @@ class TeamHubHandler(BaseHTTPRequestHandler):
                     summary=str(body.get("summary") or ""),
                     schema_or_path=str(body.get("schema_or_path") or ""),
                     consumers=body.get("consumers") or [],
+                    watched_paths=body.get("watched_paths"),
+                    impacted_roles=body.get("impacted_roles"),
                     status=str(body.get("status") or "agreed"),
                     contract_id=str(body.get("contract_id") or ""),
                 )

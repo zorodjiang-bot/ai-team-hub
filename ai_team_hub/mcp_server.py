@@ -154,7 +154,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "team_sync",
-        "description": "Multi-developer per-peer sync (`refs/ai-team/peers/<slug>`), Director Digest diff, tracked-file collision radar, cross-colleague Director tickets, and shared contracts (`status`, `snapshot`, `pull`, `push`, `peer`, `profile`, `digest`, `ask`, `reply`, `close`, `tickets`, `list_contracts`, `upsert_contract`). Zero main branch pollution.",
+        "description": "Per-peer sync (`refs/ai-team/peers/<slug>`), Director Digest, tracked-file collisions, tickets and shared contracts. Use impact for a read-only ownership and downstream review of changed_paths, local commits or the worktree.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -175,6 +175,7 @@ TOOLS: list[dict[str, Any]] = [
                         "tickets",
                         "list_contracts",
                         "upsert_contract",
+                        "impact",
                     ],
                 },
                 "remote": {"type": "string", "description": "Git remote name for pull/push/digest (default origin)."},
@@ -201,6 +202,11 @@ TOOLS: list[dict[str, Any]] = [
                 "summary": {"type": "string"},
                 "schema_or_path": {"type": "string"},
                 "consumers": {"type": "array", "items": {"type": "string"}},
+                "watched_paths": {"type": "array", "items": {"type": "string"}, "description": "Repo-relative paths or globs for upsert_contract. [] clears."},
+                "impacted_roles": {"type": "array", "items": {"type": "string"}, "description": "Downstream role IDs for upsert_contract. [] clears."},
+                "changed_paths": {"type": "array", "items": {"type": "string"}, "description": "Explicit file list for impact. Excludes base/head."},
+                "base": {"type": "string", "description": "Local commit to compare with worktree or head."},
+                "head": {"type": "string", "description": "Second local commit. Requires base."},
                 "status": {"type": "string", "enum": ["draft", "agreed", "deprecated"]},
             },
             "required": ["action"],
@@ -478,6 +484,10 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
         if act == "list_contracts":
             cfg = core.load_team_config(project)
             return {"contracts": team_sync.load_contracts(cfg["project_key"])}
+        if act == "impact":
+            return team_sync.contract_impact(
+                project, changed_paths=args.get("changed_paths"), base=args.get("base"), head=args.get("head"),
+            )
         if act == "upsert_contract":
             c = team_sync.upsert_contract(
                 project,
@@ -487,6 +497,8 @@ def dispatch_tool(name: str, args: dict[str, Any]) -> Any:
                 summary=str(args.get("summary") or ""),
                 schema_or_path=str(args.get("schema_or_path") or ""),
                 consumers=args.get("consumers") or [],
+                watched_paths=args.get("watched_paths"),
+                impacted_roles=args.get("impacted_roles"),
                 status=str(args.get("status") or "agreed"),
             )
             return {"ok": True, "contract": c}

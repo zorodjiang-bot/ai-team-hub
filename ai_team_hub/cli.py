@@ -166,7 +166,19 @@ def main(argv: list[str] | None = None) -> int:
     ct_set.add_argument("--summary", default="")
     ct_set.add_argument("--schema", default="")
     ct_set.add_argument("--consumers", default="")
+    watch = ct_set.add_mutually_exclusive_group()
+    watch.add_argument("--watch", dest="watched_paths", action="append", help="Repo-relative path or glob (repeatable)")
+    watch.add_argument("--clear-watches", dest="watched_paths", action="store_const", const=[])
+    targets = ct_set.add_mutually_exclusive_group()
+    targets.add_argument("--impact-role", dest="impacted_roles", action="append", help="Downstream role ID (repeatable)")
+    targets.add_argument("--clear-impact-roles", dest="impacted_roles", action="store_const", const=[])
     ct_set.add_argument("--status", default="agreed", choices=["draft", "agreed", "deprecated"])
+    ct_impact = ct_sub.add_parser("impact", help="Preview ownership and downstream review obligations (read-only)")
+    ct_impact.add_argument("--project", default=".")
+    source = ct_impact.add_mutually_exclusive_group()
+    source.add_argument("--path", action="append", help="Changed repo-relative path (repeatable, bypasses Git diff)")
+    source.add_argument("--base", help="Compare this commit to the worktree or --head")
+    ct_impact.add_argument("--head", help="Second commit (requires --base)")
 
     # Multi-developer team sync (per-peer Git orphan refs, Director Digest, async tickets, LAN peer)
     p_sy = sub.add_parser("sync", help="Multi-developer per-peer sync (`refs/ai-team/peers/<slug>`), Director Digest, async tickets, or LAN peer")
@@ -443,17 +455,30 @@ def main(argv: list[str] | None = None) -> int:
             cfg = core.load_team_config(args.project)
             _print_json({"contracts": team_sync.load_contracts(cfg["project_key"])})
             return 0
+        if args.ct_cmd == "impact":
+            try:
+                _print_json(team_sync.contract_impact(
+                    args.project, changed_paths=args.path, base=args.base, head=args.head,
+                ))
+            except (ValueError, FileNotFoundError) as exc:
+                ct_impact.error(str(exc))
+            return 0
         if args.ct_cmd == "set":
-            c = team_sync.upsert_contract(
-                args.project,
-                name=args.name,
-                owner_role=args.owner,
-                version=args.version,
-                summary=args.summary,
-                schema_or_path=args.schema,
-                consumers=args.consumers,
-                status=args.status,
-            )
+            try:
+                c = team_sync.upsert_contract(
+                    args.project,
+                    name=args.name,
+                    owner_role=args.owner,
+                    version=args.version,
+                    summary=args.summary,
+                    schema_or_path=args.schema,
+                    consumers=args.consumers,
+                    watched_paths=args.watched_paths,
+                    impacted_roles=args.impacted_roles,
+                    status=args.status,
+                )
+            except (ValueError, FileNotFoundError) as exc:
+                ct_set.error(str(exc))
             _print_json({"ok": True, "contract": c})
             return 0
 

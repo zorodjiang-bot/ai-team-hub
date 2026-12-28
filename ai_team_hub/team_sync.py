@@ -25,7 +25,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from ai_team_hub import core
+from ai_team_hub import core, impact, impact_git
 from ai_team_hub import tasks as task_engine
 
 DEFAULT_SYNC_REF = "refs/ai-team/sync"
@@ -237,6 +237,22 @@ def save_contracts(project_key: str, contracts: list[dict[str, Any]]) -> None:
     )
 
 
+def contract_impact(
+    project_root: str | Path, *, changed_paths: list[str] | None = None,
+    base: str | None = None, head: str | None = None,
+) -> dict[str, Any]:
+    """Share configuration across worktrees, but inspect the caller's checkout."""
+    cfg = core.load_team_config(project_root)
+    if changed_paths is not None:
+        if base is not None or head is not None:
+            raise ValueError("changed_paths cannot be combined with base or head")
+    else:
+        diff = impact_git.changed_files(project_root, base=base, head=head)
+        changed_paths, base, head = diff["changed_paths"], diff["base"], diff["head"]
+    report = impact.preview(cfg["roles"], load_contracts(cfg["project_key"]), changed_paths)
+    return {"base": base, "head": head, **report}
+
+
 def upsert_contract(
     project_root: str | Path,
     *,
@@ -246,6 +262,8 @@ def upsert_contract(
     summary: str = "",
     schema_or_path: str = "",
     consumers: list[str] | str | None = None,
+    watched_paths: list[str] | None = None,
+    impacted_roles: list[str] | None = None,
     status: str = "agreed",
     contract_id: str = "",
 ) -> dict[str, Any]:
@@ -269,6 +287,17 @@ def upsert_contract(
     cfg = core.load_team_config(canonical)
     pkey = cfg["project_key"]
     contracts = load_contracts(pkey)
+
+    # Omitted fields survive legacy clients; an explicit [] clears a field.
+    updates = {}
+    if watched_paths is not None:
+        updates["watched_paths"] = impact.paths(watched_paths, "watched_paths")
+    if impacted_roles is not None:
+        targets = impact.role_ids(impacted_roles)
+        unknown = sorted(set(targets) - {r["role_id"] for r in cfg["roles"]})
+        if unknown:
+            raise ValueError(f"Unknown impacted_roles: {', '.join(unknown)}")
+        updates["impacted_roles"] = targets
 
     existing_idx = None
     cid = str(contract_id or "").strip()
@@ -314,6 +343,7 @@ def upsert_contract(
         }
         contracts.append(saved)
 
+    saved.update(updates)
     save_contracts(pkey, contracts)
     core.append_event(
         pkey,
