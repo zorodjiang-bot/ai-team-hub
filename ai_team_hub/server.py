@@ -77,6 +77,12 @@ def _build_full_project_view(root: Path) -> dict[str, Any]:
     return bundle
 
 
+MAIN_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+    "connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
+)
+
+
 class TeamHubHandler(BaseHTTPRequestHandler):
     server_version = f"AITeamHub/{__version__}"
 
@@ -84,12 +90,18 @@ class TeamHubHandler(BaseHTTPRequestHandler):
         if args and str(args[1]).startswith(("4", "5")):
             super().log_message(fmt, *args)
 
+    def _send_security_headers(self) -> None:
+        self.send_header("Content-Security-Policy", MAIN_CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+
     def _send_json(self, payload: Any, status: int = 200) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         self.end_headers()
         self.wfile.write(raw)
 
@@ -113,6 +125,12 @@ class TeamHubHandler(BaseHTTPRequestHandler):
             clean, override_ctype = aliases[clean]
         target = (UI_DIR / clean).resolve()
         if not target.is_relative_to(UI_DIR.resolve()) or not target.is_file():
+            if rel_path.lstrip("/") == "favicon.ico":
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Cache-Control", "no-store")
+                self._send_security_headers()
+                self.end_headers()
+                return
             self._send_json({"error": "Not found"}, status=404)
             return
         guessed, _ = mimetypes.guess_type(str(target))
@@ -123,6 +141,7 @@ class TeamHubHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ct_header)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
         self.end_headers()
         self.wfile.write(data)
 
@@ -687,6 +706,9 @@ def _match(path: str, pattern: str) -> list[str] | None:
 class _HubHTTPServer(ThreadingHTTPServer):
     # Prevent Windows SO_REUSEADDR from silently double-binding an already-listening port.
     allow_reuse_address = os.name != "nt"
+    # Prevent Windows listen(5) connection drops on concurrent desktop asset bursts.
+    request_queue_size = 128
+    daemon_threads = True
 
 
 def build_server(*, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:

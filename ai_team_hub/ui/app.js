@@ -586,7 +586,7 @@ function renderWorktreeRadar() {
               <tr>
                 <td>
                   <div class="mono"><strong>${escapeHtml(w.branch || "(detached)")}</strong> <span class="muted">${escapeHtml(w.head_short)}</span></div>
-                  <div class="muted mono" style="font-size:11px;word-break:break-all">${escapeHtml(w.path)}</div>
+                  <div class="muted mono wt-path" title="${escapeHtml(w.path)}">${escapeHtml(w.path)}</div>
                 </td>
                 <td>${escapeHtml(rolesTxt)}</td>
                 <td>${dirtyHtml}</td>
@@ -649,15 +649,15 @@ function renderScheduleRadar() {
               <tr>
                 <td>
                   <div><strong>${escapeHtml(t.title)}</strong></div>
-                  ${t.last_run_error ? `<div class="muted" style="font-size:11px;color:var(--red)">${escapeHtml(t.last_run_error.slice(0, 120))}</div>` : ""}
+                  ${t.last_run_error ? `<div class="muted sched-err" title="${escapeHtml(t.last_run_error)}">${escapeHtml(t.last_run_error.slice(0, 120))}</div>` : ""}
                 </td>
                 <td>
                   <div class="mono">${escapeHtml(t.schedule_label)}</div>
-                  <div class="muted" style="font-size:11px">${escapeHtml(modeTxt)}</div>
+                  <div class="muted sched-sub">${escapeHtml(modeTxt)}</div>
                 </td>
                 <td>${escapeHtml(t.owner_display_name || "总监兜底")}</td>
                 <td>${stBadge}</td>
-                <td class="muted mono" style="font-size:11.5px">${threadTxt}</td>
+                <td class="muted mono sched-thread">${threadTxt}</td>
               </tr>
             `;
           })
@@ -779,8 +779,8 @@ function renderDagBoard() {
       <button type="button" class="task-open" data-topen="${escapeHtml(t.id)}">
         <span class="task-ref"><span data-priority="${escapeHtml(t.priority)}">${escapeHtml(t.priority)}</span>${escapeHtml(t.id)}</span>
         <span class="task-copy">
-          <strong>${escapeHtml(t.title)}</strong>
-          ${preview ? `<span>${escapeHtml(preview)}</span>` : ""}
+          <strong title="${escapeHtml(t.title)}">${escapeHtml(t.title)}</strong>
+          ${preview ? `<span title="${escapeHtml(preview)}">${escapeHtml(preview)}</span>` : ""}
         </span>
         <span class="task-owner" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
         <span class="task-deps" title="${escapeHtml(summary)}">${escapeHtml(summary || "—")}</span>
@@ -1124,8 +1124,8 @@ function renderInbox(fmtRole) {
         <span class="inbox-route" title="${escapeHtml(route)}">${escapeHtml(route)}</span>
         <time>${escapeHtml(formatShortTime(m.at))}</time>
       </span>
-      <span class="inbox-subject">${escapeHtml(m.subject || m.kind)}</span>
-      <span class="inbox-snippet">${escapeHtml(snippet)}</span>
+      <span class="inbox-subject" title="${escapeHtml(m.subject || m.kind)}">${escapeHtml(m.subject || m.kind)}</span>
+      <span class="inbox-snippet" title="${escapeHtml(snippet)}">${escapeHtml(snippet)}</span>
     </button>`;
   }).join("");
   const current = list.querySelector('[aria-pressed="true"]');
